@@ -26,6 +26,7 @@
 #include "JuceMetadata.h"
 // Named by resolvedDeviceIdResolver(). Included here rather than relied on from
 // the module umbrella so this header stays usable on its own.
+#include "juce_client_device_id_resolver.h"
 #include "legacy_juce_device_id_resolver.h"
 
 // Normally defined by the module umbrella header; fall back so this header is
@@ -203,6 +204,9 @@ struct ActivationConfig
     // that already has activated users: the device id changed in 4.0.0, so
     // without one every existing install must re-activate, which consumes a fresh
     // activation seat and resets any device-scoped trial. See docs/migration-3x.md.
+    //
+    // Left null with juceClientLicenseFile set, the default also accepts the id
+    // the moonbase_JUCEClient module bound (see resolvedDeviceIdResolver()).
     std::shared_ptr<moonbase::device_id_resolver> deviceIdResolver;
 
     // Accept a deliberately weaker device id (a hash of the host name, stamped
@@ -288,8 +292,28 @@ struct ActivationConfig
     // RS256 ones, and Moonbase is told which keys the app holds (see
     // moonbase::licensing_options::key_set).
     //
-    // Last, so a config initialized positionally still compiles.
+    // After the fields above it, so a config initialized positionally still
+    // compiles.
     juce::String keySet;
+
+    // Moving from the moonbase_JUCEClient module: the license file it kept, the
+    // licenseFileLocation in its moonbase_api_config.json under the user's
+    // application data folder. While no license is stored here, start() has
+    // Moonbase convert that one into a license of this module's own, as a
+    // migration does, and before trying findLicenseToMigrate. Unlike a migration,
+    // a conversion Moonbase refuses (the license was revoked, say) is never
+    // tried again. When it is the same file as licenseFile, the converted
+    // license replaces it; otherwise it is only read.
+    //
+    // Only a license bound to this computer converts: to a device id
+    // deviceIdResolver returns or accepts. Left unset, it binds the default id and
+    // accepts the one the old module bound, so each device moves to the default
+    // id as its license converts (see resolvedDeviceIdResolver()). To keep binding
+    // the old id instead, set it to a juce_client_device_id_resolver. See
+    // docs/migration-juceclient.md.
+    //
+    // Last, so a config initialized positionally still compiles.
+    juce::File juceClientLicenseFile;
 
     //== Resolved display names ================================================
     // The product / manufacturer shown throughout the UI and used for the
@@ -544,7 +568,20 @@ struct ActivationConfig
         if (deviceIdResolver != nullptr)
             return deviceIdResolver;
 
-        return defaultDeviceIdResolver(allowDeviceNameFallback);
+        auto resolver = defaultDeviceIdResolver(allowDeviceNameFallback);
+
+        // Moving from moonbase_JUCEClient: bind the default id, and keep accepting
+        // the one that module bound, so its licenses convert, moving each device
+        // to the default id, and the offline ones, which stay on the old id, keep
+        // validating. Not on Android, where getUniqueDeviceID() is the same on
+        // every device, nor on a JUCE without it, where nothing was bound with it.
+#if ! JUCE_ANDROID
+        if (juceClientLicenseFile != juce::File() && juce_client_device_id_resolver::is_available)
+            return std::make_shared<moonbase::migrating_device_id_resolver>(
+                std::move(resolver), std::make_shared<juce_client_device_id_resolver>());
+#endif
+
+        return resolver;
     }
 
     /// The resolver this platform gets when `deviceIdResolver` is left unset.

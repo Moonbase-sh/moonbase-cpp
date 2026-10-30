@@ -17,6 +17,7 @@
 #include "moonbase/detail/url.hpp"
 #include "moonbase/device_id_resolver.hpp"
 #include "moonbase/errors.hpp"
+#include "moonbase/fingerprint_spec.hpp"
 #include "moonbase/http.hpp"
 #include "moonbase/types.hpp"
 #include "moonbase/validator.hpp"
@@ -103,6 +104,14 @@ inline std::string revoke_path(const licensing_options& options)
 inline std::string migrate_path(const licensing_options& options)
 {
     return trim_trailing_slashes(options.endpoint) + "/api/client/licenses/migrate";
+}
+
+inline std::string convert_path(const licensing_options& options)
+{
+    return trim_trailing_slashes(options.endpoint) +
+        "/api/client/licenses/" +
+        url_encode(options.product_id) +
+        "/convert";
 }
 
 inline std::string sub_products_path(const licensing_options& options)
@@ -890,6 +899,65 @@ public:
         }
         detail::ensure_token_response(response);
         return validator_->validate_token(response.body);
+    }
+
+    // Turns a license in Moonbase's earlier format, the three-line file the
+    // moonbase_JUCEClient module keeps, into a license token, validated as
+    // validate_token_online validates one. When this device's id is a Moonbase
+    // device id (mbd2_ and the like) of a newer fingerprint version than the id
+    // the license is bound to, Moonbase moves the device's online activation, or
+    // its trial, to it, so the device keeps its seat and its trial days.
+    // Otherwise, as for an offline activation, the token stays bound to the id
+    // the license had, and the resolver has to accept that id for it to validate
+    // here.
+    //
+    // Moonbase can't tell that both ids belong to this computer. Convert only a
+    // license bound to an id this device's resolver returns or accepts.
+    [[nodiscard]] license convert_legacy_license(std::string_view legacy_license) const
+    {
+        const auto url = detail::append_query(
+            detail::convert_path(options_),
+            detail::client_query(options_));
+
+        auto payload = device_payload();
+        payload["token"] = std::string(legacy_license);
+        // Moonbase moves a device only to one of its own device ids, and refuses
+        // any other id that differs from the bound one. Leaving such an id out
+        // converts the license where it is instead, which is also all that
+        // sending the id the license is already bound to does.
+        if (!fingerprint_spec::parse_device_id_stamp(payload.at("deviceSignature").get<std::string>())) {
+            payload.erase("deviceSignature");
+        }
+
+        http_request request;
+        request.method = "POST";
+        request.url = url;
+        request.headers = headers("application/json");
+        request.connect_timeout = options_.http_connect_timeout;
+        request.request_timeout = options_.http_request_timeout;
+        request.body = payload.dump();
+
+        const auto response = transport_->send(request);
+        if (response.status_code < 200 || response.status_code >= 300) {
+            throw_for_license_problem(response);
+        }
+        detail::ensure_token_response(response);
+
+        // Moonbase converted the license. A token that then doesn't validate
+        // here says nothing against the license: the app is set up with another
+        // account's key, say, or its resolver doesn't accept the id the license
+        // is bound to. So not a license_invalid_error, which would read as
+        // Moonbase refusing it. A version the license doesn't cover is a verdict
+        // on the license, and stays one.
+        try {
+            return validator_->validate_token(response.body);
+        } catch (const release_not_covered_error&) {
+            throw;
+        } catch (const license_invalid_error& ex) {
+            throw configuration_error(
+                std::string("Moonbase converted the license, but the license it sent doesn't validate here: ")
+                + ex.what());
+        }
     }
 
     void revoke_activation(std::string_view token) const

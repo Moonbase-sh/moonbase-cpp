@@ -616,20 +616,23 @@ TEST_CASE("x-mb-signing-keys tells Moonbase which keys the app can verify")
     const auto key = tests::generate_key();
     const auto device_ids = std::make_shared<static_device_id_resolver>("device-name", "device-id");
 
-    // One of each request: an activation request, its poll, a validation and a revocation.
+    // One of each request: an activation request, its poll, a validation, a
+    // revocation and a moonbase_JUCEClient license's conversion.
     const auto requests_with = [&](const licensing_options& options) {
         auto transport = std::make_shared<tests::recording_transport>(std::deque<http_response>{
             http_response{200, {}, R"({"id":"request-123","request":"https://demo.moonbase.sh/api/client/activations/request-123?format=JWT","browser":"https://demo.moonbase.sh/activate?token=request-123"})"},
             http_response{204, {}, ""},
             http_response{400, {}, R"({"title":"Invalid","detail":"Token is not valid"})"},
             http_response{200, {}, ""},
+            http_response{400, {}, R"({"title":"Invalid","detail":"License is not valid"})"},
         });
         license_client client(options, device_ids, make_validator(options), transport);
         const auto request = client.request_activation();
         CHECK_FALSE(client.get_requested_activation(request).has_value());
         CHECK_THROWS_AS((void)client.validate_token_online("a.b.c"), license_invalid_error);
         client.revoke_activation("a.b.c");
-        REQUIRE(transport->requests.size() == 4);
+        CHECK_THROWS_AS((void)client.convert_legacy_license("legacy"), license_invalid_error);
+        REQUIRE(transport->requests.size() == 5);
         return transport->requests;
     };
 

@@ -7,6 +7,10 @@
 #include <fstream>
 #include <set>
 
+#if JUCE_MAC
+ #include <sys/sysctl.h> // sysctlbyname, to tell a process running under Rosetta
+#endif
+
 namespace moonbase::juce_integration {
 
 namespace {
@@ -120,6 +124,109 @@ juce::String addOnFailure(const std::exception& ex, const juce::String& lead, co
     return unexpectedFailure(lead, ex);
 }
 
+// A license the moonbase_JUCEClient module wrote: three lines (the user, base64
+// of the license's XML, base64 of its signature) where this module writes JSON.
+struct JuceClientLicense
+{
+    std::string text;              // the file as it is, which Moonbase converts
+    juce::String productId;
+    juce::String computerSignature; // the device id it is bound to
+};
+
+// The license in the file at `path`, when it is one the moonbase_JUCEClient
+// module wrote. Only read: the store deletes a file it can't parse, which would
+// cost a build still on that module its license.
+std::optional<JuceClientLicense> readJuceClientLicense(const std::filesystem::path& path)
+{
+    // A license is a few kilobytes; anything far bigger is something else.
+    constexpr std::uintmax_t kMaxBytes = 256 * 1024;
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(path, ec);
+    if (ec || size == 0 || size >= kMaxBytes)
+        return std::nullopt;
+
+    std::ifstream in(path, std::ios::binary);
+    if (! in)
+        return std::nullopt;
+    std::string bytes(static_cast<size_t>(size), '\0');
+    in.read(bytes.data(), static_cast<std::streamsize>(size));
+    bytes.resize(static_cast<size_t>(in.gcount()));
+
+    const auto text = juce::String::fromUTF8(bytes.data(), static_cast<int>(bytes.size()));
+    if (text.trimStart().startsWithChar('{'))
+        return std::nullopt;
+
+    auto lines = juce::StringArray::fromLines(text);
+    lines.trim();
+    lines.removeEmptyStrings();
+    if (lines.size() != 3)
+        return std::nullopt;
+
+    const auto isBase64 = [](const juce::String& line)
+    {
+        return line.containsOnly("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=");
+    };
+    if (! isBase64(lines[1]) || ! isBase64(lines[2]))
+        return std::nullopt;
+
+    // juce::Base64 rather than MemoryBlock::fromBase64Encoding, which reads JUCE's
+    // own size-prefixed format.
+    juce::MemoryOutputStream metadata;
+    if (! juce::Base64::convertFromBase64(metadata, lines[1]))
+        return std::nullopt;
+    const auto xml = juce::parseXML(metadata.toString());
+    if (xml == nullptr || ! xml->hasTagName("metadata"))
+        return std::nullopt;
+
+    const auto field = [&xml](const char* name)
+    {
+        const auto* element = xml->getChildByName(name);
+        return element != nullptr ? element->getAllSubText().trim() : juce::String();
+    };
+    return JuceClientLicense{ std::move(bytes), field("productId"), field("computerSignature") };
+}
+
+// The file the moonbase_JUCEClient module read in this process. An Intel build
+// running under Rosetta kept its license beside the configured one, as
+// "<name>_Rosetta<extension>".
+juce::File juceClientLicenseFileForThisProcess(const juce::File& configured)
+{
+#if JUCE_MAC
+    const auto rosetta = configured.getSiblingFile(configured.getFileNameWithoutExtension() + "_Rosetta"
+                                                   + configured.getFileExtension());
+    int translated = 0;
+    size_t size = sizeof(translated);
+    const bool underRosetta =
+        sysctlbyname("sysctl.proc_translated", &translated, &size, nullptr, 0) == 0 && translated == 1;
+    // The other one when this process's isn't there: a customer may only ever
+    // have run the Intel build under Rosetta, or only a native one. The device
+    // id is the same either way.
+    const auto& preferred = underRosetta ? rosetta : configured;
+    const auto& other = underRosetta ? configured : rosetta;
+    return preferred.existsAsFile() || ! other.existsAsFile() ? preferred : other;
+#else
+    return configured;
+#endif
+}
+
+// The license file store, except that a license the moonbase_JUCEClient module
+// left in the file reads as none, rather than as a corrupt file, which
+// file_license_store would delete. Whatever looks at the store while the file
+// still holds it (a trial asked for before a conversion could reach Moonbase,
+// say) then leaves it for the conversion, and for a build still on that module.
+class LicenseFileStore final : public moonbase::file_license_store
+{
+public:
+    using moonbase::file_license_store::file_license_store;
+
+    [[nodiscard]] std::optional<moonbase::license> load_local_license() override
+    {
+        if (readJuceClientLicense(path()))
+            return std::nullopt;
+        return moonbase::file_license_store::load_local_license();
+    }
+};
+
 // License files, process-wide: what the license migration remembers in this
 // process alone. Keyed by license file, which names one product's store.
 class LicenseFileSet
@@ -202,19 +309,48 @@ bool settleMigration(const MigrationFiles& files)
     return false;
 }
 
+// The license this module keeps, as the store holds it. A moonbase_JUCEClient
+// license in the license file is not read through the store, which would delete
+// it as a file it can't parse: no license is stored yet, and that one is left
+// for the conversion to replace, or in place.
+std::optional<moonbase::license> loadStoredLicense(moonbase::licensing& licensing,
+                                                   const std::optional<std::filesystem::path>& licensePath)
+{
+    if (licensePath && readJuceClientLicense(*licensePath))
+        return std::nullopt;
+    return licensing.store().load_local_license();
+}
+
+// A license from before this module, and how Moonbase exchanges it for one of
+// its own.
+struct LicenseExchange
+{
+    std::function<moonbase::license()> request;
+    juce::String what; // "the license from the earlier licensing system"
+    // Whether Moonbase refusing it is final, so it is never sent again. A
+    // moonbase_JUCEClient license is judged by Moonbase itself; a migration is
+    // judged by the merchant's validation endpoint, whose outage Moonbase reports
+    // as a refusal too, so that one is tried again in the next session.
+    bool refusalIsFinal = false;
+};
+
 struct Migration
 {
     std::optional<moonbase::license> license; // migrated; stored unless superseded or the save failed
+    // Migrated, and stored as `license` is, but not for this version of the app.
+    std::optional<moonbase::release_not_covered_error> notCovered;
     bool storedMeanwhile = false;              // another instance stored a license: load that instead
+    LockReason reason = LockReason::None;      // why Moonbase refused it for good
     juce::String diag;
 };
 
-// Exchanges `legacy`, the license an earlier licensing system left, for a
-// Moonbase license and stores it. `current` says whether the start this runs
-// for still is, and `closing` that the controller is being destroyed.
-// `onLicenseFile` runs under the store's lock whenever the license file holds
-// the license start() goes on with: the one written, or another instance's.
-Migration migrateLicense(moonbase::licensing& licensing, const std::string& legacy, const MigrationFiles& files,
+// Exchanges a license from before this module for a Moonbase license and
+// stores it. `current` says whether the start this runs for still is, and
+// `closing` that the controller is being destroyed. `onLicenseFile` runs under
+// the store's lock whenever the license file holds the license start() goes on
+// with: the one written, or another instance's.
+Migration migrateLicense(moonbase::licensing& licensing, const LicenseExchange& exchange,
+                         const std::optional<std::filesystem::path>& licensePath, const MigrationFiles& files,
                          const std::atomic<bool>& closing, const std::function<bool()>& current,
                          const std::function<void()>& onLicenseFile)
 {
@@ -233,7 +369,7 @@ Migration migrateLicense(moonbase::licensing& licensing, const std::string& lega
     // an empty store is never one whose license was just removed.
     const auto stillWanted = [&]
     {
-        if (licensing.store().load_local_license())
+        if (loadStoredLicense(licensing, licensePath))
         {
             out.storedMeanwhile = true;
             onLicenseFile();
@@ -250,23 +386,54 @@ Migration migrateLicense(moonbase::licensing& licensing, const std::string& lega
     if (failedMigrations().contains(files.key))
         return out;
 
-    try
+    const auto failed = [&](const std::exception& ex)
     {
-        out.license = licensing.migrate_license(legacy);
-    }
-    catch (const std::exception& ex)
-    {
+        const bool refusal = dynamic_cast<const moonbase::license_invalid_error*>(&ex) != nullptr
+                          || dynamic_cast<const moonbase::license_expired_error*>(&ex) != nullptr
+                          || dynamic_cast<const moonbase::store_closed_error*>(&ex) != nullptr;
+        if (exchange.refusalIsFinal && refusal)
+        {
+            out.reason = dynamic_cast<const moonbase::license_expired_error*>(&ex) != nullptr ? LockReason::Expired
+                       : dynamic_cast<const moonbase::store_closed_error*>(&ex) != nullptr ? LockReason::None
+                                                                                            : LockReason::Invalid;
+            out.diag = "Moonbase refused " + exchange.what + ", so it won't be sent again: " + describeError(ex);
+            if (! settleMigration(files))
+                out.diag << " Only this process knows, as " << files.settled.getFullPathName()
+                         << " couldn't be created.";
+            return;
+        }
         // Not when closing, which cancelled the request: that says nothing
         // about the migration, and the plugin may open again in this process.
         if (! closing.load())
             failedMigrations().add(files.key);
-        out.diag = "Migrating the license from the earlier licensing system failed; the next session tries again: "
-                 + describeError(ex);
+        out.diag = "Migrating " + exchange.what + " failed; the next session tries again: " + describeError(ex);
+    };
+
+    std::optional<moonbase::license> toStore;
+    try
+    {
+        out.license = exchange.request();
+        toStore = out.license;
+        out.diag = "Migrated " + exchange.what + " to Moonbase license " + juce::String(out.license->id) + ".";
+    }
+    catch (const moonbase::release_not_covered_error& ex)
+    {
+        if (! ex.license())
+        {
+            failed(ex);
+            return out;
+        }
+        // Good for the versions it covers, so stored, as a validation stores it.
+        out.notCovered = ex;
+        toStore = ex.license();
+        out.diag = "Migrated " + exchange.what + ", but it doesn't cover this version: " + describeError(ex);
+    }
+    catch (const std::exception& ex)
+    {
+        failed(ex);
         return out;
     }
 
-    out.diag = "Migrated the license from the earlier licensing system to Moonbase license "
-             + juce::String(out.license->id) + ".";
     try
     {
         const auto guard = licensing.store().lock_for_update();
@@ -276,6 +443,7 @@ Migration migrateLicense(moonbase::licensing& licensing, const std::string& lega
             out.diag << (out.storedMeanwhile ? " Another instance stored a license meanwhile, which is kept."
                                              : " A license was removed here meanwhile, so it wasn't stored.");
             out.license.reset();
+            out.notCovered.reset();
             return out;
         }
         // Not when superseded: whatever moved the generation on settles the
@@ -283,7 +451,7 @@ Migration migrateLicense(moonbase::licensing& licensing, const std::string& lega
         // which finds the same activation.
         if (current())
         {
-            licensing.store().store_local_license(*out.license);
+            licensing.store().store_local_license(*toStore);
             onLicenseFile();
         }
     }
@@ -312,7 +480,7 @@ ActivationController::ActivationController(ActivationConfig config)
     const auto file = config_.resolvedLicenseFile();
     file.getParentDirectory().createDirectory();
 
-    auto store = std::make_shared<moonbase::file_license_store>(compat::toFilesystemPath(file));
+    auto store = std::make_shared<LicenseFileStore>(compat::toFilesystemPath(file));
 #if JUCE_ANDROID
     // The one thing the core SDK cannot obtain by itself: an application Context.
     // JUCE has one, so hand it over and the core's plain-JNI reader does the rest.
@@ -485,17 +653,21 @@ void ActivationController::start()
     juce::WeakReference<ActivationController> safe(this);
     auto licensing = licensing_;
 
-    // Moving from another licensing system: finds the license it left, which is
-    // migrated while nothing is stored here, unless this module has since
-    // removed a license of its own.
+    // Moving from another licensing system, or from the moonbase_JUCEClient
+    // module: the license it left, migrated while nothing is stored here,
+    // unless this module has since removed a license of its own.
     const auto migration = migrationFilesFor(config_.resolvedLicenseFile());
+    const bool migrationDone = migrationSettled(migration);
     std::function<juce::String()> findLicenseToMigrate;
-    if (config_.findLicenseToMigrate && ! migrationSettled(migration))
+    if (config_.findLicenseToMigrate && ! migrationDone)
         findLicenseToMigrate = config_.findLicenseToMigrate;
+    std::optional<std::filesystem::path> convertFrom;
+    if (config_.juceClientLicenseFile != juce::File() && ! migrationDone)
+        convertFrom = compat::toFilesystemPath(juceClientLicenseFileForThisProcess(config_.juceClientLicenseFile));
 
     threadPool_.addJob([safe, generation, generations = generations_, closing = closing_, licensing,
-                        findLicenseToMigrate, migration, settle = migrationSettler(),
-                        licensePath = watchedFile_]() mutable
+                        findLicenseToMigrate, convertFrom, productId = config_.productId, migration,
+                        settle = migrationSettler(), licensePath = watchedFile_]() mutable
     {
         std::optional<moonbase::license> result;
         std::optional<FileStamp> migratedStamp; // the license file as the migration last saw it
@@ -506,11 +678,81 @@ void ActivationController::start()
         juce::String diag;
         try
         {
-            auto stored = licensing->store().load_local_license();
+            // Not through the store when it holds a moonbase_JUCEClient license
+            // (see loadStoredLicense).
+            const bool licenseFileIsJuceClients = licensePath && readJuceClientLicense(*licensePath).has_value();
+            auto stored = loadStoredLicense(*licensing, licensePath);
+            if (licenseFileIsJuceClients && ! convertFrom)
+                diag = "The license file holds a license from the moonbase_JUCEClient module, which this "
+                       "module can't read, so it was left in place. Name it in "
+                       "ActivationConfig::juceClientLicenseFile to convert it, or give licenseFile a file of "
+                       "its own. See docs/migration-juceclient.md.";
+
+            const auto migrate = [&](const LicenseExchange& exchange)
+            {
+                auto migrated = migrateLicense(*licensing, exchange, licensePath, migration, *closing,
+                                               [&] { return generations->load() == generation; },
+                                               [&]
+                                               {
+                                                   if (licensePath)
+                                                       migratedStamp = stampOf(*licensePath);
+                                               });
+                diag = migrated.diag;
+                reason = migrated.reason;
+                if (migrated.storedMeanwhile)
+                    stored = loadStoredLicense(*licensing, licensePath);
+                else if (migrated.notCovered)
+                    notCovered = notCoveredFrom(*migrated.notCovered, *migrated.notCovered->license());
+                else
+                    result = std::move(migrated.license);
+            };
+
+            // Nothing stored here yet: convert the license the moonbase_JUCEClient
+            // module left, if there is one for this product and this computer and
+            // it didn't fail in this process. When that is the license file
+            // itself, the converted license replaces it.
+            bool converting = false;
+            if (! stored && convertFrom && ! failedMigrations().contains(migration.key))
+            {
+                if (const auto legacy = readJuceClientLicense(*convertFrom))
+                {
+                    // Moonbase can't tell that the id the license is bound to and
+                    // this device's are one computer; only this device can.
+                    bool boundHere = false;
+                    try
+                    {
+                        const auto& resolver = licensing->device_resolver();
+                        const auto boundTo = legacy->computerSignature.toStdString();
+                        boundHere = ! boundTo.empty()
+                                 && (resolver.device_id() == boundTo || resolver.accepts_device_id(boundTo));
+                    }
+                    catch (const std::exception& ex)
+                    {
+                        diag = "Couldn't identify this device, so the moonbase_JUCEClient license was not "
+                               "converted: " + describeError(ex);
+                    }
+
+                    if (legacy->productId != productId)
+                        diag = "The moonbase_JUCEClient license is for product \"" + legacy->productId
+                             + "\", not \"" + productId + "\", so it was not converted.";
+                    else if (! boundHere && diag.isEmpty())
+                        diag = "The moonbase_JUCEClient license is bound to a device id that "
+                               "ActivationConfig::deviceIdResolver neither returns nor accepts, so it was not "
+                               "converted: it was copied from another computer, this JUCE derives the id "
+                               "differently, or the old module used its own salt or id. See "
+                               "docs/migration-juceclient.md.";
+                    else if (boundHere)
+                    {
+                        converting = true;
+                        migrate({ [&] { return licensing->client().convert_legacy_license(legacy->text); },
+                                  "the moonbase_JUCEClient license", true });
+                    }
+                }
+            }
 
             // Nothing stored here yet: migrate the license the earlier licensing
             // system left, if there is one and it didn't fail in this process.
-            if (! stored && findLicenseToMigrate && ! failedMigrations().contains(migration.key))
+            if (! stored && ! converting && findLicenseToMigrate && ! failedMigrations().contains(migration.key))
             {
                 juce::String found;
                 try
@@ -528,20 +770,8 @@ void ActivationController::start()
                 }
 
                 if (found.trim().isNotEmpty())
-                {
-                    auto migrated = migrateLicense(*licensing, found.toStdString(), migration, *closing,
-                                                   [&] { return generations->load() == generation; },
-                                                   [&]
-                                                   {
-                                                       if (licensePath)
-                                                           migratedStamp = stampOf(*licensePath);
-                                                   });
-                    diag = migrated.diag;
-                    if (migrated.storedMeanwhile)
-                        stored = licensing->store().load_local_license();
-                    else
-                        result = std::move(migrated.license);
-                }
+                    migrate({ [&] { return licensing->migrate_license(found.toStdString()); },
+                              "the license from the earlier licensing system" });
             }
 
             if (stored)
@@ -1575,7 +1805,7 @@ void ActivationController::clearLicense()
 
 std::function<bool()> ActivationController::migrationSettler() const
 {
-    if (! config_.findLicenseToMigrate)
+    if (! config_.findLicenseToMigrate && config_.juceClientLicenseFile == juce::File())
         return {};
     return [files = migrationFilesFor(config_.resolvedLicenseFile())]
     {
@@ -1585,15 +1815,16 @@ std::function<bool()> ActivationController::migrationSettler() const
 
 void ActivationController::settleLicenseMigration()
 {
-    // Migrating the earlier licensing system's license would bring back the
-    // license this module removed, which was the customer's or Moonbase's call.
+    // Migrating the earlier licensing system's license, or converting the
+    // moonbase_JUCEClient one, would bring back the license this module removed,
+    // which was the customer's or Moonbase's call.
     // Before the removal, which a migration looks for under the store's lock.
     if (const auto settle = migrationSettler(); settle && ! settle())
     {
         const auto marker = migrationFilesFor(config_.resolvedLicenseFile()).settled;
         emitDiagnostic("Couldn't create " + marker.getFullPathName()
-                       + ", so only this process knows not to migrate the earlier licensing system's "
-                         "license again now that a license was removed here.");
+                       + ", so only this process knows not to migrate the earlier license again now "
+                         "that a license was removed here.");
     }
 }
 
@@ -2611,6 +2842,7 @@ void ActivationController::setLicense(std::optional<moonbase::license> value)
     {
         lockReason_ = LockReason::None;
         notCovered_.reset();
+
     }
     // The add-ons were listed for the activation that just went or was replaced
     // (an activation here, say), along with anything still on its way for it.

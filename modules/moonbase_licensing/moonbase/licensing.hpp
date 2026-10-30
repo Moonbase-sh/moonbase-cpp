@@ -343,6 +343,22 @@ public:
         }
     }
 
+    // Converts a license the moonbase_JUCEClient module left, in Moonbase's
+    // earlier three-line format, into a Moonbase license on this device, and
+    // returns it, so a customer moving to this build doesn't activate again.
+    // Store it with store().store_local_license(...), as migrate_license's, and
+    // validate it like an activated license from then on.
+    //
+    // Moonbase validates it as it would on validate_token_online, and it throws
+    // as that does, without the grace period: there is no token yet to fall back
+    // on. A release_not_covered_error carries the converted license, which still
+    // covers the versions it did, so store that too. license_client::
+    // convert_legacy_license says how this device's id is handled.
+    [[nodiscard]] license convert_legacy_license(std::string_view legacy_license) const
+    {
+        return client_->convert_legacy_license(legacy_license);
+    }
+
     // Takes a seat of one of the product's add-ons for this device, from the
     // license the device holds for the product, and returns that license again,
     // reporting the add-on in sub_products. The add-on must be included in the

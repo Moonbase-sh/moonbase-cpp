@@ -11,6 +11,10 @@ endpoint of your own, which knows the earlier system: it decides whether the
 license is good, whose it is and which product it unlocks. Moonbase then
 activates the computer for that customer, as it would through the browser.
 
+> Moving from Moonbase's earlier JUCE module, `moonbase_JUCEClient`? Its licenses are
+> Moonbase's own, so they convert without an endpoint: see
+> [Migrating from `moonbase_JUCEClient`](migration-juceclient.md).
+
 - [Set it up in Moonbase](#set-it-up-in-moonbase)
 - [The validation endpoint](#the-validation-endpoint)
 - [JUCE module](#juce-module)
