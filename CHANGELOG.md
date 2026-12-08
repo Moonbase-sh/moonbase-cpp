@@ -1,3 +1,10 @@
+# [4.17.0](https://github.com/Moonbase-sh/moonbase-cpp/compare/v4.16.1...v4.17.0) (2026-12-08)
+
+
+### Features
+
+* verify license tokens against your account's key set, ML-DSA included ([#58](https://github.com/Moonbase-sh/moonbase-cpp/issues/58)) ([3133240](https://github.com/Moonbase-sh/moonbase-cpp/commit/3133240af98cca0d48ad71eb1288ae08b20cecf6))
+
 ## [4.16.1](https://github.com/Moonbase-sh/moonbase-cpp/compare/v4.16.0...v4.16.1) (2026-11-27)
 
 
