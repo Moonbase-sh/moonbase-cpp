@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -160,8 +161,9 @@ inline void add_utm_query(std::map<std::string, std::string>& query, const utm_t
     }
 }
 
-inline std::map<std::string, std::string> default_headers(const licensing_options& options,
-                                                          const std::string& content_type = {})
+// The User-Agent: this SDK, then the integrations built on it, outermost last.
+// Moonbase reads which SDK an app uses from it, online and in a machine file.
+inline std::string user_agent(const licensing_options& options)
 {
     std::string user_agent = "moonbase-cpp/" + version_string();
     if (options.client_info) {
@@ -172,9 +174,32 @@ inline std::map<std::string, std::string> default_headers(const licensing_option
             user_agent += " " + client_info;
         }
     }
+    return user_agent;
+}
+
+// The kids x-mb-signing-keys lists, in order: those of the keys the app can
+// verify with, less any the comma-separated header can't carry (with a comma,
+// a space or a control character).
+inline std::vector<std::string> sendable_signing_key_ids(const std::vector<std::string>& key_ids)
+{
+    std::vector<std::string> sendable;
+    for (const auto& kid : key_ids) {
+        const bool fits = !kid.empty() && std::all_of(kid.begin(), kid.end(), [](char c) {
+            return c > ' ' && c < 0x7f && c != ',';
+        });
+        if (fits) {
+            sendable.push_back(kid);
+        }
+    }
+    return sendable;
+}
+
+inline std::map<std::string, std::string> default_headers(const licensing_options& options,
+                                                          const std::string& content_type = {})
+{
     std::map<std::string, std::string> headers{
         {"Accept", "application/json, application/jwt, text/plain"},
-        {"User-Agent", user_agent},
+        {"User-Agent", user_agent(options)},
         {"x-mb-client", "moonbase-cpp"},
     };
     if (!content_type.empty()) {
@@ -692,6 +717,11 @@ public:
         if (!transport_) {
             throw configuration_error("An HTTP transport is required");
         }
+
+        // Read once: the validator's keys don't change after it is made.
+        for (const auto& kid : detail::sendable_signing_key_ids(validator_->signing_key_ids())) {
+            signing_keys_header_ += (signing_keys_header_.empty() ? "" : ",") + kid;
+        }
     }
 
     [[nodiscard]] activation_request request_activation(
@@ -706,7 +736,7 @@ public:
         http_request request;
         request.method = "POST";
         request.url = url;
-        request.headers = detail::default_headers(options_, "application/json");
+        request.headers = headers("application/json");
         request.connect_timeout = options_.http_connect_timeout;
         request.request_timeout = options_.http_request_timeout;
         request.body = device_payload().dump();
@@ -745,7 +775,7 @@ public:
         http_request request;
         request.method = "POST";
         request.url = detail::append_query(detail::trial_request_path(options_), query);
-        request.headers = detail::default_headers(options_, "application/json");
+        request.headers = headers("application/json");
         request.connect_timeout = options_.http_connect_timeout;
         request.request_timeout = options_.http_request_timeout;
         request.body = device_payload().dump();
@@ -810,7 +840,7 @@ public:
         http_request request;
         request.method = "POST";
         request.url = detail::append_query(detail::migrate_path(options_), detail::client_query(options_));
-        request.headers = detail::default_headers(options_, "application/json");
+        request.headers = headers("application/json");
         request.connect_timeout = options_.http_connect_timeout;
         request.request_timeout = options_.http_request_timeout;
         request.body = payload.dump();
@@ -849,7 +879,7 @@ public:
         http_request request;
         request.method = "POST";
         request.url = url;
-        request.headers = detail::default_headers(options_, "text/plain");
+        request.headers = headers("text/plain");
         request.connect_timeout = options_.http_connect_timeout;
         request.request_timeout = options_.http_request_timeout;
         request.body = std::string(token);
@@ -871,7 +901,7 @@ public:
         http_request request;
         request.method = "POST";
         request.url = url;
-        request.headers = detail::default_headers(options_, "text/plain");
+        request.headers = headers("text/plain");
         request.connect_timeout = options_.http_connect_timeout;
         request.request_timeout = options_.http_request_timeout;
         request.body = std::string(token);
@@ -915,7 +945,7 @@ public:
         http_request request;
         request.method = "GET";
         request.url = activation.request_url;
-        request.headers = detail::default_headers(options_);
+        request.headers = headers();
         request.connect_timeout = options_.http_connect_timeout;
         request.request_timeout = options_.http_request_timeout;
 
@@ -969,7 +999,7 @@ public:
         http_request request;
         request.method = "POST";
         request.url = detail::sub_products_path(options_);
-        request.headers = detail::default_headers(options_, "text/plain");
+        request.headers = headers("text/plain");
         request.connect_timeout = options_.http_connect_timeout;
         request.request_timeout = options_.http_request_timeout;
         request.body = std::string(token);
@@ -1027,7 +1057,7 @@ private:
         request.url = detail::append_query(
             detail::sub_product_path(options_, sub_product_id, action),
             detail::client_query(options_));
-        request.headers = detail::default_headers(options_, "text/plain");
+        request.headers = headers("text/plain");
         request.connect_timeout = options_.http_connect_timeout;
         request.request_timeout = options_.http_request_timeout;
         request.body = std::string(token);
@@ -1079,10 +1109,24 @@ private:
             detail::problem_string(problem, "upgradeUrl"));
     }
 
+    // The headers every request starts from, with x-mb-signing-keys: which of
+    // the account's keys this app can verify, for Moonbase to sign what it sends
+    // back with one of them. Left out when only a PEM is configured, and Moonbase
+    // then signs with the account's RSA key.
+    [[nodiscard]] std::map<std::string, std::string> headers(const std::string& content_type = {}) const
+    {
+        auto result = detail::default_headers(options_, content_type);
+        if (!signing_keys_header_.empty()) {
+            result["x-mb-signing-keys"] = signing_keys_header_;
+        }
+        return result;
+    }
+
     licensing_options options_;
     std::shared_ptr<device_id_resolver> device_ids_;
     std::shared_ptr<license_validator> validator_;
     std::shared_ptr<http_transport> transport_;
+    std::string signing_keys_header_;
     // Shared, so a copy of this client cannot double the poll rate.
     std::shared_ptr<detail::activation_poll_gate> poll_gate_ =
         std::make_shared<detail::activation_poll_gate>();

@@ -51,9 +51,11 @@ Add the module, fill in three fields, show one component.
   screen, and "Skip this update" is remembered until a newer version ships. Opt out with
   `config.enableUpdatePrompt = false`.
 - **Zero third-party dependencies.** HTTP over `juce::WebInputStream`, JSON
-  via a bundled `nlohmann/json`, and RS256 verification via OS-native crypto:
-  Security.framework (macOS/iOS), CNG/bcrypt (Windows), system libcrypto (Linux).
-  Nothing to `brew`/`vcpkg` install. On Linux, JUCE itself needs libcurl for HTTPS.
+  via a bundled `nlohmann/json`, and license token signatures (RS256 and the
+  post-quantum ML-DSA-65-ES384 and ML-DSA-44-ES256) via OS-native crypto:
+  Security.framework (macOS/iOS), CNG/bcrypt (Windows), system libcrypto (Linux),
+  plus a bundled ML-DSA verifier. Nothing to `brew`/`vcpkg` install. On Linux, JUCE
+  itself needs libcurl for HTTPS.
 - **Batteries included.** Persists the license to a per-user file, fails loud on
   misconfiguration, exposes a diagnostics sink for field debugging, and can attach
   JUCE system/host telemetry to requests. Brandable end to end.
@@ -87,6 +89,9 @@ juce_add_module(path/to/moonbase-cpp/modules/moonbase_licensing)
 
 target_link_libraries(MyPlugin PRIVATE moonbase_licensing)
 ```
+
+One file of the module is C, so your project needs C enabled: `project()` does that
+unless its `LANGUAGES` leaves C out.
 
 On Linux, leave `JUCE_USE_CURL` on and pass `NEEDS_CURL TRUE` to `juce_add_plugin()`:
 JUCE makes HTTPS requests through libcurl there, and the module fails to compile
@@ -124,7 +129,8 @@ using namespace moonbase::juce_integration;
 ActivationConfig config;
 config.endpoint  = "https://your-tenant.moonbase.sh";
 config.productId = "your-product";
-config.publicKey = embeddedPublicKeyPem;       // your product's RSA public key
+config.keySet    = embeddedKeySetJson;         // your account's key set (JWK Set JSON)
+// ...or, as before: config.publicKey = embeddedPublicKeyPem;
 // Optional: config.productName / manufacturerName / accent / logo / strings ...
 ```
 

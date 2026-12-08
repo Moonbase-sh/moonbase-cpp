@@ -5784,6 +5784,7 @@ TEST_CASE("ActivationConfig keeps the order of its fields for positional initial
     CHECK(config.productName == "Solstice");
     CHECK(config.manufacturerName == "Helio Audio");
     CHECK_FALSE(config.findLicenseToMigrate);
+    CHECK(config.keySet.isEmpty());
 }
 
 TEST_CASE("an app that migrates nothing leaves the migration unsettled when a license is removed")
@@ -5807,4 +5808,129 @@ int main(int argc, char** argv)
     context.applyCommandLine(argc, argv);
     const int result = context.run();
     return result;
+}
+
+//==============================================================================
+// Key sets: the signature vectors on the module's crypto backend, and keySet
+//==============================================================================
+#ifndef MOONBASE_SIGNATURE_VECTORS_PATH
+#error "MOONBASE_SIGNATURE_VECTORS_PATH must be defined (see tests/juce/CMakeLists.txt)"
+#endif
+namespace {
+const nlohmann::json& signatureVectors()
+{
+    static const nlohmann::json loaded = [] {
+        const auto text = juce::File(MOONBASE_SIGNATURE_VECTORS_PATH).loadFileAsString();
+        REQUIRE_MESSAGE(text.isNotEmpty(), "cannot read " MOONBASE_SIGNATURE_VECTORS_PATH);
+        return nlohmann::json::parse(text.toStdString());
+    }();
+    return loaded;
+}
+
+// The key set's key for alg.
+nlohmann::json vectorKeyFor(const std::string& alg)
+{
+    for (const auto& key : signatureVectors().at("keySet").at("keys"))
+        if (key.value("alg", "") == alg)
+            return key;
+    FAIL("no vector key for " << alg);
+    return {};
+}
+} // namespace
+
+TEST_CASE("the signature vectors hold on the module's crypto backend")
+{
+    // The ECDSA halves of ML-DSA-65-ES384 and ML-DSA-44-ES256 run on
+    // Security.framework, CNG or libcrypto here, the hashes too, and the ML-DSA
+    // halves through the module's C unit.
+    const moonbase::detail::signing_key_set keys("", signatureVectors().at("keySet").dump());
+    CHECK(keys.key_ids() == signatureVectors().at("supportedKeyIds").get<std::vector<std::string>>());
+
+    for (const auto& item : signatureVectors().at("cases"))
+    {
+        const auto description = item.at("description").get<std::string>();
+        CAPTURE(description);
+        CHECK(keys.is_signed_by(item.at("token").get<std::string>()) == item.at("valid").get<bool>());
+    }
+
+    // RFC 10073's own signatures, over a plain message.
+    for (const auto& item : signatureVectors().at("rawSignatures"))
+    {
+        const auto description = item.at("description").get<std::string>();
+        CAPTURE(description);
+        const auto* composite = moonbase::detail::find_composite_algorithm(item.at("alg").get<std::string>());
+        REQUIRE(composite != nullptr);
+        const moonbase::detail::composite_verification_key key(
+            *composite, std::nullopt, moonbase::detail::base64url_decode(item.at("pub").get<std::string>()));
+        const auto message = moonbase::detail::bytes_to_string(
+            moonbase::detail::base64url_decode(item.at("message").get<std::string>()));
+        CHECK(key.verify(message, moonbase::detail::base64url_decode(item.at("signature").get<std::string>()))
+              == item.at("valid").get<bool>());
+    }
+}
+
+TEST_CASE("the module's crypto backend leaves out a composite key whose point is off the curve")
+{
+    const std::pair<nlohmann::json, std::size_t> composites[] = {
+        { vectorKeyFor("ML-DSA-65-ES384"), 1952 + 97 },
+        { vectorKeyFor("ML-DSA-44-ES256"), 1312 + 65 },
+    };
+    for (const auto& composite : composites)
+    {
+        auto hybrid = composite.first;
+        CAPTURE(hybrid.at("alg").get<std::string>());
+
+        auto pub = moonbase::detail::base64url_decode(hybrid.at("pub").get<std::string>());
+        REQUIRE(pub.size() == composite.second);
+        CHECK_NOTHROW(moonbase::detail::signing_key_set("", nlohmann::json{ { "keys", { hybrid } } }.dump()));
+
+        pub.back() ^= 0x01; // the point's y no longer fits its x
+        hybrid["pub"] = moonbase::detail::base64url_encode(pub.data(), pub.size());
+        const auto keySet = nlohmann::json{ { "keys", { hybrid } } }.dump();
+        CHECK_THROWS_AS(moonbase::detail::signing_key_set("", keySet), moonbase::configuration_error);
+    }
+}
+
+TEST_CASE("a key set alone configures the module, and Moonbase hears which keys it holds")
+{
+    controller_fixture fx;
+    fx.config.publicKey = {};
+    fx.config.keySet = juce::String(
+        nlohmann::json{ { "keys", { moonbase::tests::rsa_public_jwk(fx.key.key.get(), "account-key") } } }.dump());
+    CHECK(fx.config.validate().isEmpty());
+
+    fx.seedStored(fx.token(default_claims()));
+    ActivationController controller(fx.config, fx.makeLicensing());
+    controller.start();
+    REQUIRE(pumpUntil([&] { return settled(controller); }));
+    CHECK(controller.screen() == Screen::Details);
+
+    // A refreshed token naming the key verifies too.
+    fx.transport->responses.push_back(moonbase::http_response{
+        200, {}, moonbase::tests::make_token(fx.key.key.get(), default_claims(),
+                                             { { "alg", "RS256" }, { "typ", "JWT" }, { "kid", "account-key" } }) });
+    bool done = false, ok = false;
+    controller.refreshLicense(true, [&](bool refreshed) { done = true; ok = refreshed; });
+    REQUIRE(pumpUntil([&] { return done; }));
+    CHECK(ok);
+    REQUIRE(fx.transport->requests.size() == 1);
+    CHECK(fx.transport->requests[0].headers.at("x-mb-signing-keys") == "account-key");
+}
+
+TEST_CASE("a key set that can't be read fails into an Error state")
+{
+    ActivationConfig config;
+    config.endpoint = "https://demo.moonbase.sh";
+    config.productId = "demo-app";
+    config.keySet = "{\"keys\": [";
+    config.licenseFile = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                             .getChildFile("moonbase-juce-tests")
+                             .getChildFile(juce::Uuid().toString() + ".mb");
+    CHECK(config.validate().isEmpty());
+
+    ActivationController controller(config); // must not throw
+    controller.start();
+    CHECK(controller.screen() == Screen::Error);
+    CHECK(controller.statusMessage().containsIgnoreCase("key set"));
+    config.licenseFile.deleteFile();
 }

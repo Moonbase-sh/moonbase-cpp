@@ -17,6 +17,7 @@
 
 #include "moonbase/detail/base64.hpp"
 #include "moonbase/detail/crypto/crypto.hpp"
+#include "moonbase/detail/signing_keys.hpp"
 #include "moonbase/detail/time.hpp"
 #include "moonbase/device_id_resolver.hpp"
 #include "moonbase/errors.hpp"
@@ -446,10 +447,14 @@ inline nlohmann::json object_claim_or_empty(const nlohmann::json& payload, const
 
 class license_validator {
 public:
+    // Reads the keys from options.public_key and options.key_set: throws
+    // license_invalid_error when the PEM can't be read, and configuration_error
+    // when the key set can't be read or neither gives a key this version can
+    // verify with.
     license_validator(licensing_options options, std::shared_ptr<device_id_resolver> device_ids)
         : options_(std::move(options)),
           device_ids_(std::move(device_ids)),
-          key_(options_.public_key)
+          keys_(options_.public_key, options_.key_set)
     {
         if (!device_ids_) {
             throw configuration_error("A fingerprint provider is required");
@@ -485,6 +490,14 @@ public:
         return validate_token_internal(token, false);
     }
 
+    // The kids of the configured keys this version can verify with, which the
+    // client sends Moonbase in x-mb-signing-keys. Empty when only a PEM is
+    // configured, since it has no kid.
+    [[nodiscard]] std::vector<std::string> signing_key_ids() const
+    {
+        return keys_.key_ids();
+    }
+
     // Throws release_not_covered_error when the license doesn't cover
     // application_version, judged by the device clock. Does nothing when
     // enforce_release_access is off, when no application_version is set, and
@@ -511,11 +524,19 @@ private:
     {
         const auto token_string = detail::trim_ascii_whitespace(std::string(token));
         const auto parts = detail::split_jwt(token_string);
+        if (!detail::is_compact_jws(token_string)) {
+            throw license_invalid_error("License token is malformed");
+        }
         const auto header = detail::decode_jwt_json(parts[0], "header");
-        const auto payload = detail::decode_jwt_json(parts[1], "payload");
 
-        if (!header.contains("alg") || header.at("alg") != "RS256") {
+        if (!header.is_object() || !header.contains("alg") || !header.at("alg").is_string()
+            || !detail::is_supported_signature_algorithm(header.at("alg").get_ref<const std::string&>())) {
             throw license_invalid_error("License token algorithm is not supported");
+        }
+        const auto& algorithm = header.at("alg").get_ref<const std::string&>();
+        std::optional<std::string> kid;
+        if (header.contains("kid") && header.at("kid").is_string()) {
+            kid = header.at("kid").get<std::string>();
         }
 
         const auto signing_input = parts[0] + "." + parts[1];
@@ -526,7 +547,10 @@ private:
             throw license_invalid_error(
                 std::string("License token signature is malformed: ") + ex.what());
         }
-        key_.verify_rs256(signing_input, signature);
+        if (!keys_.verifies(algorithm, kid, signing_input, signature)) {
+            throw license_invalid_error("License token signature is not valid");
+        }
+        const auto payload = detail::decode_jwt_json(parts[1], "payload");
 
         if (!detail::has_audience(payload, options_.product_id)) {
             throw license_invalid_error("License token audience does not match the configured product");
@@ -617,7 +641,7 @@ private:
 
     licensing_options options_;
     std::shared_ptr<device_id_resolver> device_ids_;
-    detail::rsa_public_key key_;
+    detail::signing_key_set keys_;
 };
 
 } // namespace moonbase

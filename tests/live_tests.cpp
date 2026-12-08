@@ -1,10 +1,13 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <memory>
 #include <string>
 #include <thread>
+
+#include <nlohmann/json.hpp>
 
 #include "moonbase/moonbase.hpp"
 
@@ -137,4 +140,61 @@ TEST_CASE("live API trial request")
     const auto revalidated = sdk.validate_token_online(trial.token);
     CHECK(revalidated.activation_id == trial.activation_id);
     CHECK(revalidated.trial);
+}
+
+TEST_CASE("live API trial request, with the account's key set in place of the PEM")
+{
+    const auto enabled = moonbase::tests::getenv_or("MOONBASE_CPP_LIVE_TESTS", "0");
+    if (enabled != "1" && enabled != "true" && enabled != "TRUE") {
+        return;
+    }
+
+    licensing_options options;
+    options.endpoint = moonbase::tests::getenv_or("MOONBASE_CPP_ENDPOINT", "https://demo.moonbase.sh");
+    options.product_id = moonbase::tests::getenv_or("MOONBASE_CPP_PRODUCT_ID", "demo-app");
+    const auto account_id = moonbase::tests::getenv_or("MOONBASE_CPP_ACCOUNT_ID", "");
+    if (!account_id.empty()) {
+        options.account_id = account_id;
+    }
+    options.target_platform = platform::unknown;
+    options.application_version = "0.1.0-test";
+    options.metadata = {{"suite", "moonbase-cpp"}};
+    options.online_validation_min_interval = std::chrono::seconds(0);
+
+    auto transport = std::make_shared<curl_http_transport>();
+    http_request jwks;
+    jwks.method = "GET";
+    jwks.url = detail::trim_trailing_slashes(options.endpoint) + "/api/key/jwks/licenses";
+    jwks.headers = {{"Accept", "application/json"}, {"User-Agent", "moonbase-cpp-live-test"}};
+    const auto key_set = transport->send(jwks);
+    INFO(key_set.body);
+    REQUIRE(key_set.status_code == 200);
+    options.key_set = key_set.body;
+
+    const auto unique_id = "moonbase-cpp-key-set-test-" + std::to_string(moonbase::tests::now_seconds());
+    auto fingerprints = std::make_shared<static_device_id_resolver>("Moonbase C++ Test", unique_id);
+    licensing sdk(options, nullptr, fingerprints, transport);
+
+    const auto trial = sdk.request_trial();
+    CHECK(trial.trial);
+    CHECK(trial.licensed_product.id == options.product_id);
+
+    // The trial verified against the set. A post-quantum token names the key
+    // that signed it, and an RS256 one may name none; one it names is the set's.
+    const auto header = nlohmann::json::parse(
+        detail::bytes_to_string(detail::base64url_decode(trial.token.substr(0, trial.token.find('.')))));
+    INFO(header.dump());
+    const auto algorithm = header.at("alg").get<std::string>();
+    CHECK(detail::is_supported_signature_algorithm(algorithm));
+    CHECK((algorithm == "RS256" || header.contains("kid")));
+    if (header.contains("kid")) {
+        const auto published = nlohmann::json::parse(key_set.body);
+        const auto& keys = published.at("keys");
+        CHECK(std::any_of(keys.begin(), keys.end(), [&header](const nlohmann::json& key) {
+            return key.value("kid", "") == header.at("kid").get<std::string>();
+        }));
+    }
+
+    const auto revalidated = sdk.validate_token_online(trial.token);
+    CHECK(revalidated.activation_id == trial.activation_id);
 }

@@ -1087,7 +1087,7 @@ private:
     // The key combines every input that affects which backend, which signing
     // key, and which on-disk slot the instance speaks to. Two bridges that
     // happen to share a product_id but point at different tenants, public
-    // keys, store paths, or device id resolvers each get their own SDK
+    // keys, key sets, store paths, or device id resolvers each get their own SDK
     // instance. Weak-ptr storage releases entries once their last bridge
     // dies; the vector scan is O(N) over distinct active configurations,
     // which is bounded by the number of products this process hosts.
@@ -1096,6 +1096,7 @@ private:
         std::string endpoint;
         std::string product_id;
         std::string public_key;
+        std::optional<std::string> key_set;
         std::optional<std::string> account_id;
         moonbase::license_store* store_ptr;
         moonbase::device_id_resolver* device_id_resolver_ptr;
@@ -1105,6 +1106,7 @@ private:
             return endpoint == other.endpoint
                 && product_id == other.product_id
                 && public_key == other.public_key
+                && key_set == other.key_set
                 && account_id == other.account_id
                 && store_ptr == other.store_ptr
                 && device_id_resolver_ptr == other.device_id_resolver_ptr;
@@ -1124,6 +1126,7 @@ private:
             options.endpoint,
             options.product_id,
             options.public_key,
+            options.key_set,
             options.account_id,
             store.get(),
             deviceIds.get()};

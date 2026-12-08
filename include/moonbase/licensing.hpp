@@ -176,19 +176,38 @@ public:
     // product; write it to a file (conventionally with a ".dt" extension) that
     // the customer uploads at https://<tenant>.moonbase.sh/activate to obtain an
     // offline-activated license token in return.
+    //
+    // It says what the SDK says online: the device, target_platform,
+    // application_version, the SDK (as in the User-Agent) and, with a key_set,
+    // the kids it sends in x-mb-signing-keys. So the license file comes back
+    // signed with a key the app holds, and a version the customer's licenses
+    // don't cover is refused at the upload.
     [[nodiscard]] std::string generate_device_token() const
     {
         // As request_activation does: a name that is not UTF-8 is repaired, since
         // it is only a label, and an id that is not UTF-8 is refused.
         const auto device_id = device_ids_->device_id();
         detail::require_utf8_device_id(device_id);
-        const nlohmann::json payload{
+        nlohmann::json payload{
             {"id", device_id},
             {"name", detail::replace_invalid_utf8(device_ids_->device_name())},
             {"productId", options_.product_id},
             // The Moonbase API expects this to always be "JWT".
             {"format", "JWT"},
         };
+        // Each left out when there is nothing to say, as online.
+        if (options_.target_platform != platform::unknown) {
+            payload["platform"] = to_string(options_.target_platform);
+        }
+        if (options_.application_version) {
+            payload["appVersion"] = detail::replace_invalid_utf8(*options_.application_version);
+        }
+        // client_info is capped by bytes, so it can end mid-character.
+        payload["client"] = detail::replace_invalid_utf8(detail::user_agent(options_));
+        const auto signing_keys = detail::sendable_signing_key_ids(validator_->signing_key_ids());
+        if (!signing_keys.empty()) {
+            payload["signingKeys"] = signing_keys;
+        }
         const auto json = payload.dump();
         return detail::base64_encode(
             reinterpret_cast<const unsigned char*>(json.data()), json.size());
@@ -519,8 +538,11 @@ private:
         if (options.product_id.empty()) {
             throw configuration_error("Moonbase product_id is required");
         }
-        if (options.public_key.empty()) {
-            throw configuration_error("Moonbase public_key is required");
+        const auto blank = [](const std::string& text) {
+            return text.find_first_not_of(" \t\r\n\f\v") == std::string::npos;
+        };
+        if (blank(options.public_key) && (!options.key_set || blank(*options.key_set))) {
+            throw configuration_error("Moonbase public_key or key_set is required");
         }
         return options;
     }

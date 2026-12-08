@@ -5,8 +5,8 @@ set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 project(moonbase_cpp
     # VERSION is managed by semantic-release; do not edit by hand.
     VERSION 4.16.1
-    DESCRIPTION "Header-only C++ SDK for Moonbase license activation"
-    LANGUAGES CXX)
+    DESCRIPTION "C++ SDK for Moonbase license activation: headers plus one bundled C file"
+    LANGUAGES CXX C)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -78,6 +78,18 @@ if(NOT MOONBASE_JUCE_MODULE_ONLY)
         set(MOONBASE_NLOHMANN_FETCHED ON)
     endif()
 
+    # The bundled mldsa-native, which verifies the ML-DSA-44 half of
+    # ML-DSA-44-ES256 license tokens. It is C, so it is the one part of the SDK
+    # that is compiled rather than header-only: a small static library that
+    # moonbase::licensing links for its consumers. Position-independent, so it
+    # links into shared libraries and plugins.
+    add_library(moonbase_mldsa STATIC include/moonbase/detail/mldsa/mldsa_verify.c)
+    set_target_properties(moonbase_mldsa PROPERTIES
+        EXPORT_NAME mldsa
+        C_STANDARD 99
+        POSITION_INDEPENDENT_CODE ON)
+    moonbase_apply_sanitizer(moonbase_mldsa)
+
     add_library(moonbase_cpp INTERFACE)
     add_library(moonbase::licensing ALIAS moonbase_cpp)
     set_target_properties(moonbase_cpp PROPERTIES EXPORT_NAME licensing)
@@ -89,6 +101,7 @@ if(NOT MOONBASE_JUCE_MODULE_ONLY)
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
     target_link_libraries(moonbase_cpp
         INTERFACE
+            moonbase_mldsa
             OpenSSL::SSL
             OpenSSL::Crypto)
     if(MOONBASE_USE_CURL)
@@ -181,6 +194,7 @@ if(NOT MOONBASE_JUCE_MODULE_ONLY)
             tests/migration_tests.cpp
             tests/process_dedup_tests.cpp
             tests/release_access_tests.cpp
+            tests/signature_tests.cpp
             tests/store_tests.cpp
             tests/sub_product_tests.cpp
             tests/trial_tests.cpp
@@ -195,14 +209,16 @@ if(NOT MOONBASE_JUCE_MODULE_ONLY)
         # every platform, so this needs no escaping.
         target_compile_definitions(moonbase_tests PRIVATE
             MOONBASE_FINGERPRINT_VECTORS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors/fingerprint-vectors.json"
-            MOONBASE_RELEASE_ACCESS_VECTORS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors/release-access-vectors.json")
+            MOONBASE_RELEASE_ACCESS_VECTORS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors/release-access-vectors.json"
+            MOONBASE_SIGNATURE_VECTORS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors/signature-vectors.json")
         moonbase_apply_sanitizer(moonbase_tests)
         include(doctest)
         doctest_discover_tests(moonbase_tests)
     endif()
 
-    install(TARGETS moonbase_cpp
-        EXPORT moonbase_cppTargets)
+    install(TARGETS moonbase_cpp moonbase_mldsa
+        EXPORT moonbase_cppTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
     install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
     install(FILES "${PROJECT_SOURCE_DIR}/LICENSE"
         DESTINATION "${CMAKE_INSTALL_DOCDIR}")

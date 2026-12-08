@@ -346,6 +346,8 @@ struct sub_product_catalog {
 struct licensing_options {
     std::string endpoint;
     std::string product_id;
+    // Your account's RSA public key as PEM. Optional when key_set is given (see
+    // key_set below).
     std::string public_key;
     std::optional<std::string> account_id;
     platform target_platform = current_platform();
@@ -379,6 +381,14 @@ struct licensing_options {
     std::chrono::milliseconds http_request_timeout{std::chrono::seconds{30}};
     std::chrono::seconds online_validation_grace_period{std::chrono::hours(24 * 7)};
     std::chrono::seconds online_validation_min_interval{std::chrono::minutes(5)};
+    // Your account's license keys as a JWK Set, the JSON
+    // https://<account-id>.moonbase.sh/api/key/jwks/licenses serves (or a single
+    // JWK), in place of public_key or beside it. Licenses keep validating when
+    // the account moves to another key, and ML-DSA-65-ES384 and ML-DSA-44-ES256
+    // tokens verify as well as RS256 ones. The client also sends Moonbase the
+    // kids it holds, so Moonbase signs what it sends back with a key the app can
+    // verify. Keys of a kind this version doesn't know are ignored.
+    std::optional<std::string> key_set;
 };
 
 inline void to_json(nlohmann::json& json, const product& value)

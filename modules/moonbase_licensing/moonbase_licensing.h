@@ -11,7 +11,7 @@
   vendor:             Moonbase
   version:            4.16.1
   name:               Moonbase Licensing
-  description:        Moonbase license activation for JUCE apps and plugins, with a built-in activation UI. Talks to the Moonbase API natively, with no juce::OnlineUnlockStatus. Zero third-party dependencies: JUCE WebInputStream transport, bundled nlohmann/json, and OS-native RS256 verification (Security.framework / CNG / libcrypto). Builds on JUCE 6.1.3 and up; uses juce_animation when the project has it.
+  description:        Moonbase license activation for JUCE apps and plugins, with a built-in activation UI. Talks to the Moonbase API natively, with no juce::OnlineUnlockStatus. Zero third-party dependencies: JUCE WebInputStream transport, bundled nlohmann/json and mldsa-native, and OS-native signature verification (Security.framework / CNG / libcrypto) for RS256, ML-DSA-65-ES384 and ML-DSA-44-ES256 license tokens. Builds on JUCE 6.1.3 and up; uses juce_animation when the project has it.
   website:            https://moonbase.sh
   license:            MIT
   minimumCppStandard: 17
@@ -72,8 +72,9 @@
   #include <juce_animation/juce_animation.h>
 #endif
 
-// The Moonbase C++ SDK (header-only). Resolved from this module's own copy via
-// the `.` searchpath; nlohmann/json from the `vendor` searchpath.
+// The Moonbase C++ SDK. Resolved from this module's own copy via the `.`
+// searchpath; nlohmann/json from the `vendor` searchpath. Its one C file, the
+// bundled ML-DSA verifier, is compiled through moonbase_licensing_mldsa.c.
 #include <moonbase/moonbase.hpp>
 
 //==============================================================================

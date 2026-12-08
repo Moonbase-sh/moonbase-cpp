@@ -36,7 +36,8 @@ target_compile_definitions(MoonbaseJuceTests PRIVATE
     JUCE_STANDALONE_APPLICATION=1
     JUCE_MODAL_LOOPS_PERMITTED=1  # exposes MessageManager::runDispatchLoopUntil for pumping
     JUCE_APPLICATION_NAME_STRING="Moonbase JUCE Tests"
-    JUCE_APPLICATION_VERSION_STRING="1.0.0")
+    JUCE_APPLICATION_VERSION_STRING="1.0.0"
+    MOONBASE_SIGNATURE_VECTORS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../vectors/signature-vectors.json")
 
 # test_helpers.hpp (shared with the SDK tests) lives one directory up and signs
 # tokens with OpenSSL. The moonbase SDK headers come from the module itself.

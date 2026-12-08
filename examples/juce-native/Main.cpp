@@ -39,8 +39,9 @@ ERUn++6CVMPvZo67jVbTY+GCXYfW4gGVZQIDAQAB
     config.showAddOns = true;       // an "Add-ons" row on the license view, opening the add-ons screen
 
     // Point the sample at your own store without editing it: MOONBASE_ENDPOINT,
-    // MOONBASE_PRODUCT_ID, MOONBASE_PUBLIC_KEY and MOONBASE_PRODUCT_NAME replace
-    // the demo values. Another product keeps its license apart from the demo's.
+    // MOONBASE_PRODUCT_ID, MOONBASE_PUBLIC_KEY, MOONBASE_KEY_SET and
+    // MOONBASE_PRODUCT_NAME replace or add to the demo values. Another product
+    // keeps its license apart from the demo's.
     const auto fromEnvironment = [](const char* name, juce::String& value)
     {
         const auto set = juce::SystemStats::getEnvironmentVariable(name, {}).trim();
@@ -50,6 +51,7 @@ ERUn++6CVMPvZo67jVbTY+GCXYfW4gGVZQIDAQAB
     fromEnvironment("MOONBASE_ENDPOINT", config.endpoint);
     fromEnvironment("MOONBASE_PRODUCT_ID", config.productId);
     fromEnvironment("MOONBASE_PUBLIC_KEY", config.publicKey);
+    fromEnvironment("MOONBASE_KEY_SET", config.keySet);
     fromEnvironment("MOONBASE_PRODUCT_NAME", config.productName);
     if (config.productId != "demo-app")
         config.licenseFile = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
