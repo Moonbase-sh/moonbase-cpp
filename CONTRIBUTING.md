@@ -40,7 +40,7 @@ The other suites are separate because each pulls in something the core tests do 
 
 | Suite | Command | Covers |
 | --- | --- | --- |
-| JUCE module | `cmake -B build -DMOONBASE_BUILD_JUCE_TESTS=ON -DMOONBASE_USE_CURL=OFF && ctest --test-dir build` | `ActivationController` and the native RS256 backends (Security.framework, CNG, libcrypto) |
+| JUCE module | `cmake -B build -DMOONBASE_BUILD_JUCE_TESTS=ON -DMOONBASE_USE_CURL=OFF && ctest --test-dir build` | `ActivationController` and the native signature backends (Security.framework, CNG, libcrypto) |
 | Visual snapshots | `scripts/visual-snapshots.sh` | Every activation UI state rendered offscreen; see [`tests/visual/README.md`](tests/visual/README.md) |
 | Sanitizers | `cmake -B build-asan -DMOONBASE_SANITIZER=address,undefined` | The controller and license store both spawn threads |
 | Installed package | `tests/consumer_smoke/` | That `find_package(moonbase_cpp)` exports correctly |
@@ -53,7 +53,7 @@ matching script and commit its output in the same change.
 | Path | Source of truth | Refresh with |
 | --- | --- | --- |
 | `modules/moonbase_licensing/moonbase/` | `include/moonbase/` | `scripts/sync-juce-module.sh` |
-| `FINGERPRINT_SPEC.md`, `tests/vectors/fingerprint-vectors.json`, `tests/vectors/release-access-vectors.json` | `@moonbase.sh/licensing` | `scripts/sync-fingerprint-vectors.sh` |
+| `FINGERPRINT_SPEC.md`, `tests/vectors/fingerprint-vectors.json`, `tests/vectors/release-access-vectors.json`, `tests/vectors/signature-vectors.json` | `@moonbase.sh/licensing` | `scripts/sync-fingerprint-vectors.sh` |
 
 `sync-juce-module.sh` is a byte-exact mirror with `--delete`, so **never hand-edit
 anything under `modules/moonbase_licensing/moonbase/`**; the next sync reverts it. Any
@@ -64,6 +64,10 @@ of this repo by default, so point `MOONBASE_JS_ROOT` at it (or pass `--from`).
 
 Both take `--check`, which is exactly what the `consistency` job in
 [`ci.yml`](.github/workflows/ci.yml) runs.
+
+`include/moonbase/detail/mldsa/mldsa-native/` is third-party code, vendored unmodified
+from a pinned mldsa-native release. Don't edit it; to move to a new release, follow
+[its README](include/moonbase/detail/mldsa/README.md).
 
 ## Scripts
 

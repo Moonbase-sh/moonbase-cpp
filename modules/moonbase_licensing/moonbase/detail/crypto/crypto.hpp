@@ -1,7 +1,9 @@
 #pragma once
 
-// Crypto backend selector for Moonbase's RS256 JWT verification and the device
-// fingerprint hash. The backend is chosen at compile time:
+// Crypto backend selector for Moonbase's license token signatures (RS256, and
+// the hashes and ECDSA halves of ML-DSA-44-ES256 and ML-DSA-65-ES384) and the
+// device fingerprint hash. The ML-DSA halves are the same bundled code
+// everywhere (moonbase/detail/mldsa/). The backend is chosen at compile time:
 //
 //   * Default (no macro set): OpenSSL — keeps existing non-JUCE consumers and
 //     the test suite byte-for-byte unchanged.
@@ -13,8 +15,15 @@
 //
 // Whichever backend is active provides, in namespace moonbase::detail::crypto:
 //   std::array<unsigned char, 32> sha256_raw(const unsigned char*, std::size_t);
+//   std::array<unsigned char, 64> sha512_raw(const unsigned char*, std::size_t);
 //   class rsa_public_key { rsa_public_key(const std::string&);
 //                          void verify_rs256(std::string_view, const std::vector<unsigned char>&) const; };
+//   class ecdsa_public_key { ecdsa_public_key(der::ecdsa_curve, const unsigned char* point, std::size_t);
+//                            bool verify(const unsigned char*, std::size_t,
+//                                        const std::vector<unsigned char>& r_s) const; };
+//
+// ecdsa_public_key hashes with the curve's own hash: SHA-256 on P-256, SHA-384
+// on P-384.
 
 #include <array>
 #include <cstddef>
@@ -49,7 +58,8 @@
 
 namespace moonbase::detail {
 
-// The RSA public key type the validator holds, resolved to the active backend.
+// The public key types the key set holds, resolved to the active backend.
+using crypto::ecdsa_public_key;
 using crypto::rsa_public_key;
 
 // Lowercase hex SHA-256 of the material. The hex formatting lives here (shared)

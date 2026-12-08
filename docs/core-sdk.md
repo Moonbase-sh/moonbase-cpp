@@ -1,9 +1,10 @@
 # Core SDK: `moonbase::licensing`
 
-The header-only C++17 library at [`include/moonbase/`](../include/moonbase/). It
-covers activation requests, polling for fulfilled activations, trials, local RS256 JWT
-validation, cross-SDK device fingerprinting, offline (machine-file) activation,
-revocation, and overridable license storage. No UI, no framework, no build step.
+The C++17 library at [`include/moonbase/`](../include/moonbase/): headers, plus one
+bundled C file that the CMake target compiles for you. It covers activation requests,
+polling for fulfilled activations, trials, local validation of RS256, ML-DSA-65-ES384 and
+ML-DSA-44-ES256 license tokens, cross-SDK device fingerprinting, offline (machine-file)
+activation, revocation, and overridable license storage. No UI, no framework.
 
 Building a JUCE plugin? The [`moonbase_licensing` module](juce-module.md) wraps this
 same core and adds a ready-made activation UI.
@@ -11,7 +12,8 @@ same core and adds a ready-made activation UI.
 ## Requirements
 
 - CMake 3.20 or newer
-- A C++17 compiler
+- A C++17 compiler, and a C compiler for the one bundled C file (CMake enables C
+  unless `project()` leaves it out of `LANGUAGES`)
 - Windows, macOS, or Linux (the default device id resolver has native implementations for each)
 - `CURL::libcurl` and OpenSSL (`OpenSSL::SSL`, `OpenSSL::Crypto`) — must be findable on the system (e.g. via your distro, Homebrew, or vcpkg)
 - `nlohmann_json` 3.11+ — used if `find_package(nlohmann_json)` succeeds; otherwise it is fetched automatically at build time from the upstream release tarball
@@ -48,6 +50,16 @@ target_link_libraries(your_app PRIVATE moonbase::licensing)
 
 `add_subdirectory()` works the same way if you vendor the source tree into your repo.
 
+### Without CMake
+
+Add `include/` to your include path and compile one file as C (C99 or later):
+`include/moonbase/detail/mldsa/mldsa_verify.c`. It is the bundled
+[mldsa-native](../include/moonbase/detail/mldsa/README.md), which verifies the ML-DSA half
+of `ML-DSA-65-ES384` and `ML-DSA-44-ES256` license tokens. It needs no include path or
+defines of its own, and every symbol in it but `moonbase_mldsa44_verify` and
+`moonbase_mldsa65_verify` is `static`. Then link CURL and OpenSSL, unless you supply your
+own transport and crypto backend.
+
 ## CMake
 
 ```cmake
@@ -56,7 +68,7 @@ find_package(moonbase_cpp REQUIRED)
 target_link_libraries(your_app PRIVATE moonbase::licensing)
 ```
 
-The package exports the `moonbase::licensing` interface target, which propagates the include directory along with `CURL::libcurl`, `OpenSSL::SSL`, `OpenSSL::Crypto`, and `nlohmann_json::nlohmann_json` as transitive dependencies.
+The package exports the `moonbase::licensing` interface target, which propagates the include directory along with `CURL::libcurl`, `OpenSSL::SSL`, `OpenSSL::Crypto`, and `nlohmann_json::nlohmann_json` as transitive dependencies. It also links `moonbase::mldsa`, a small static library the package builds from the bundled C file.
 
 The build exposes these options. Everything except the SDK target itself defaults
 off when the project is consumed as a subproject, so a `FetchContent` or
@@ -88,7 +100,7 @@ everywhere: JUCE is fetched and compiled only when one of them is set.
 moonbase::licensing_options options;
 options.endpoint = "https://demo.moonbase.sh";
 options.product_id = "demo-app";
-options.public_key = public_key_pem;
+options.key_set = key_set_json; // or public_key, see below
 options.account_id = "tenant-id"; // optional issuer check
 options.client_info = "my-framework/1.2.0"; // optional, see below
 options.http_connect_timeout = std::chrono::seconds(10);
@@ -96,6 +108,12 @@ options.http_request_timeout = std::chrono::seconds(30);
 
 moonbase::licensing licensing(options);
 ```
+
+`key_set` is your account's license keys as a JWK Set in JSON, which license tokens are
+checked against. Copy it from Account settings > Developer in your Moonbase account;
+your account also serves it at `https://<account-id>.moonbase.sh/api/key/jwks/licenses`.
+Embed it in the app rather than fetching it at runtime, like the PEM before it. See
+[Key set or public key](#key-set-or-public-key).
 
 `client_info` identifies a higher-level integration built on top of the SDK (the
 JUCE module sets `moonbase-juce/<version> (JUCE …; OS)`, for example). It is
@@ -214,6 +232,34 @@ Offline-activated tokens (`activation_method::offline`) are validated locally
 even when calling `validate_token_online` — the SDK never contacts the API for
 them. Use `validate_token_local` directly when you want the local-only check
 explicitly.
+
+## Key set or public key
+
+Earlier releases took one key, your account's RSA public key as PEM, in `public_key`.
+The SDK still does, in place of `key_set` or beside it, so an app set up that way keeps
+working. The key set is what lets your app keep up when your account's keys change:
+
+- Licenses keep validating when your account moves to another key, as long as the set
+  holds it. A post-quantum token names the key that signed it (its `kid`), and only
+  that key is tried. An RS256 token names none, and a token naming a key the app
+  doesn't hold is treated the same way: it is checked against every key for its
+  algorithm, the PEM included.
+- The SDK verifies `ML-DSA-65-ES384` license tokens as well as RS256 ones. This
+  post-quantum signature combines ML-DSA-65 with ECDSA P-384, and holds as long as
+  either algorithm does. It also verifies `ML-DSA-44-ES256` (ML-DSA-44 with ECDSA
+  P-256), which accounts were given before it. The ECDSA half runs on the crypto
+  backend (OpenSSL, or the platform's in the JUCE module), the ML-DSA half on the
+  bundled mldsa-native.
+
+The SDK also tells Moonbase which keys it holds, in an `x-mb-signing-keys` header on
+every licensing request. Moonbase signs what it sends back with your account's signing
+key when the app holds it, and with the RSA key otherwise, so an app built with today's
+key set keeps working when your account starts signing with its post-quantum key.
+Account settings > Developer shows how many devices hold each key. With only a PEM, the
+header is left out. Keys of a kind this version doesn't know are
+ignored; a key set with no key it can use throws `configuration_error`, as does one that
+isn't JSON. [`tests/vectors/signature-vectors.json`](../tests/vectors/signature-vectors.json)
+holds every Moonbase SDK to the same rules.
 
 ## Starting a trial
 
@@ -578,6 +624,12 @@ in. No network is involved on the device.
    const auto device_token = licensing.generate_device_token();
    std::ofstream("device-token.dt") << device_token;
    ```
+
+   It says what the SDK says online: the device, `target_platform`,
+   `application_version`, the SDK (as in its `User-Agent`) and, with a `key_set`, the
+   IDs of the keys the app holds. So the license file the customer downloads is
+   signed with a key the app holds, the post-quantum one included once it signs,
+   and a version their licenses don't cover is refused at the upload.
 
 2. The user uploads `device-token.dt` and receives a license token file (the
    raw JWT, conventionally `license.mb`) in return. They can do this through any

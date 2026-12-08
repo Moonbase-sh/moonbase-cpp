@@ -32,7 +32,12 @@ int main()
         moonbase::licensing_options options;
         options.endpoint = require_env("MOONBASE_ENDPOINT");
         options.product_id = require_env("MOONBASE_PRODUCT_ID");
-        options.public_key = require_env("MOONBASE_PUBLIC_KEY");
+        // The account's key set (JWK Set JSON), its RSA public key as PEM, or both.
+        options.public_key = optional_env("MOONBASE_PUBLIC_KEY");
+        const auto key_set = optional_env("MOONBASE_KEY_SET");
+        if (!key_set.empty()) {
+            options.key_set = key_set;
+        }
         const auto app_version = optional_env("MOONBASE_APP_VERSION");
         if (!app_version.empty()) {
             options.application_version = app_version;

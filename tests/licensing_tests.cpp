@@ -463,9 +463,64 @@ TEST_CASE("generate_device_token emits a base64 JSON descriptor of the device an
     CHECK(json.at("name").get<std::string>() == "Test Device");
     CHECK(json.at("productId").get<std::string>() == "demo-app");
     CHECK(json.at("format").get<std::string>() == "JWT");
+    CHECK(json.at("client").get<std::string>() == "moonbase-cpp/" + moonbase::detail::version_string());
+    // No application_version, and no key set to name keys from.
+    CHECK_FALSE(json.contains("appVersion"));
+    CHECK_FALSE(json.contains("signingKeys"));
 
     // No network involved when emitting the machine file.
     CHECK(fixture.transport->requests.empty());
+}
+
+TEST_CASE("generate_device_token says what the app says online")
+{
+    const auto read = [](const std::string& device_token) {
+        return nlohmann::json::parse(
+            moonbase::detail::bytes_to_string(moonbase::detail::base64_decode(device_token)));
+    };
+    const auto key = moonbase::tests::generate_key();
+    const auto key_set = nlohmann::json{{"keys",
+                                         {moonbase::tests::rsa_public_jwk(key.key.get(), "account-key"),
+                                          moonbase::tests::rsa_public_jwk(key.key.get(), "two,keys"),
+                                          moonbase::tests::rsa_public_jwk(key.key.get(), "rotated-key")}}};
+
+    licensing_options options;
+    options.target_platform = platform::windows;
+    options.application_version = "1.2.3";
+    options.client_info = "moonbase-juce/1.0.0 (JUCE v8.0.4; macOS 15.2)";
+    options.key_set = key_set.dump();
+    facade_fixture fixture(options);
+
+    const auto json = read(fixture.instance.generate_device_token());
+    CHECK(json.at("platform").get<std::string>() == "Windows");
+    CHECK(json.at("appVersion").get<std::string>() == "1.2.3");
+    // As the User-Agent, which Moonbase reads the SDK from.
+    CHECK(json.at("client").get<std::string>()
+          == moonbase::detail::default_headers(fixture.prepare(options)).at("User-Agent"));
+    CHECK(json.at("client").get<std::string>()
+          == "moonbase-cpp/" + moonbase::detail::version_string() + " moonbase-juce/1.0.0 (JUCE v8.0.4; macOS 15.2)");
+    // The kids x-mb-signing-keys sends, so the license file comes back signed
+    // with a key the app holds.
+    CHECK(json.at("signingKeys").get<std::vector<std::string>>()
+          == std::vector<std::string>{"account-key", "rotated-key"});
+
+    SUBCASE("an unknown platform is left out")
+    {
+        options.target_platform = platform::unknown;
+        facade_fixture unknown(options);
+        CHECK_FALSE(read(unknown.instance.generate_device_token()).contains("platform"));
+    }
+
+    SUBCASE("client_info cut mid-character still makes valid JSON")
+    {
+        // sanitize_client_info caps at 256 bytes, which here ends inside the
+        // two bytes of a U+00E9.
+        options.client_info = std::string(255, 'a') + "\xC3\xA9";
+        facade_fixture capped(options);
+        const auto client = read(capped.instance.generate_device_token()).at("client").get<std::string>();
+        CHECK(client == "moonbase-cpp/" + moonbase::detail::version_string() + " " + std::string(255, 'a')
+                            + "\xEF\xBF\xBD");
+    }
 }
 
 TEST_CASE("generate_device_token survives a device name that is not UTF-8")

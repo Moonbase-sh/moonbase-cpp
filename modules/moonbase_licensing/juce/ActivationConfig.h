@@ -88,7 +88,7 @@ struct ActivationConfig
     //== Connection (Moonbase SDK) =============================================
     juce::String endpoint;       // e.g. "https://your-tenant.moonbase.sh"
     juce::String productId;      // e.g. "your-product"
-    juce::String publicKey;      // RSA public key (PEM or base64 DER)
+    juce::String publicKey;      // RSA public key (PEM or base64 DER); optional with keySet (below)
     juce::String accountId;      // optional issuer pin
     juce::String applicationVersion;
 
@@ -276,9 +276,20 @@ struct ActivationConfig
     // (the customer deactivated here, say), which migrating would bring back.
     // Called on a background thread. See docs/license-migration.md.
     //
-    // After every other field, so a config initialised positionally still
+    // After the fields above it, so a config initialized positionally still
     // compiles.
     std::function<juce::String()> findLicenseToMigrate;
+
+    //== Key set ===============================================================
+    // Your account's license keys as a JWK Set: the JSON that
+    // https://<account-id>.moonbase.sh/api/key/jwks/licenses serves. Set it in place
+    // of publicKey or beside it. Licenses keep validating when the account moves
+    // to another key, ML-DSA-65-ES384 and ML-DSA-44-ES256 tokens verify as well as
+    // RS256 ones, and Moonbase is told which keys the app holds (see
+    // moonbase::licensing_options::key_set).
+    //
+    // Last, so a config initialized positionally still compiles.
+    juce::String keySet;
 
     //== Resolved display names ================================================
     // The product / manufacturer shown throughout the UI and used for the
@@ -473,8 +484,8 @@ struct ActivationConfig
             return "Activation endpoint must be an http(s) URL (set config.endpoint).";
         if (productId.trim().isEmpty())
             return "No product id configured (set config.productId).";
-        if (publicKey.trim().isEmpty())
-            return "No public key configured (set config.publicKey).";
+        if (publicKey.trim().isEmpty() && keySet.trim().isEmpty())
+            return "No public key or key set configured (set config.publicKey or config.keySet).";
         return {};
     }
 
@@ -595,6 +606,8 @@ struct ActivationConfig
         options.endpoint = endpoint.toStdString();
         options.product_id = productId.toStdString();
         options.public_key = publicKey.toStdString();
+        if (keySet.trim().isNotEmpty())
+            options.key_set = keySet.toStdString();
         if (accountId.isNotEmpty())
             options.account_id = accountId.toStdString();
         if (applicationVersion.isNotEmpty())

@@ -4,12 +4,14 @@
 #include <cstdlib>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <openssl/bio.h>
+#include <openssl/bn.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/rsa.h>
@@ -84,6 +86,37 @@ inline generated_key generate_key()
     }
 
     return result;
+}
+
+inline std::string base64url_bignum(const BIGNUM* number)
+{
+    std::vector<unsigned char> bytes(static_cast<std::size_t>(BN_num_bytes(number)));
+    BN_bn2bin(number, bytes.data());
+    return detail::base64url_encode(bytes.data(), bytes.size());
+}
+
+// The RSA public key as a JWK, the way an account's key set lists it.
+inline nlohmann::json rsa_public_jwk(EVP_PKEY* key, const std::optional<std::string>& kid)
+{
+    RSA* rsa = EVP_PKEY_get1_RSA(key);
+    if (!rsa) {
+        throw std::runtime_error("Not an RSA key");
+    }
+    const BIGNUM* modulus = nullptr;
+    const BIGNUM* exponent = nullptr;
+    RSA_get0_key(rsa, &modulus, &exponent, nullptr);
+    nlohmann::json jwk = {
+        {"kty", "RSA"},
+        {"alg", "RS256"},
+        {"use", "sig"},
+        {"n", base64url_bignum(modulus)},
+        {"e", base64url_bignum(exponent)},
+    };
+    RSA_free(rsa);
+    if (kid) {
+        jwk["kid"] = *kid;
+    }
+    return jwk;
 }
 
 #if defined(__clang__) || defined(__GNUC__)

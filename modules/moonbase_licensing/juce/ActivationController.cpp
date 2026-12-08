@@ -350,7 +350,7 @@ ActivationController::ActivationController(ActivationConfig config)
     }
     catch (const std::exception& ex)
     {
-        // The SDK parses the public key on construction; surface a bad key here.
+        // The SDK reads the public key and key set on construction; surface a bad one here.
         configError_ = juce::String("Invalid activation configuration: ") + ex.what();
         screen_ = Screen::Error;
         statusMessage_ = configError_;

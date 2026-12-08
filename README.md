@@ -7,14 +7,14 @@ License activation for desktop apps and audio plugins, in C++.
 [![Release](https://img.shields.io/github/v/release/Moonbase-sh/moonbase-cpp?sort=semver&display_name=tag&label=release&style=flat-square)](https://github.com/Moonbase-sh/moonbase-cpp/releases/latest)
 [![JUCE Marketplace](https://img.shields.io/badge/JUCE%20Marketplace-listed-8DC63F?style=flat-square&logo=juce&logoColor=white)](https://marketplace.juce.com/products/moonbase-cpp)
 [![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?style=flat-square)](https://en.cppreference.com/w/cpp/17)
-[![Header-only](https://img.shields.io/badge/header--only-yes-success?style=flat-square)](docs/core-sdk.md)
+[![Header-only, plus one C file](https://img.shields.io/badge/header--only-%2B%20one%20C%20file-success?style=flat-square)](docs/core-sdk.md)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android-lightgrey?style=flat-square)](#pick-your-path)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
 Ship a paid plugin or app and you need the same four things: let a customer unlock it,
 keep it unlocked offline, tie the seat to a machine, and hand the seat back when they
-move. This repo is those four things for C++, as a header-only core library and a
-drop-in JUCE module that adds a finished activation UI on top of it.
+move. This repo is those four things for C++, as a core library (headers plus one
+bundled C file) and a drop-in JUCE module that adds a finished activation UI on top of it.
 
 <p align="center">
   <img src="assets/moonbase-juce-welcome.png" width="66%"
@@ -26,7 +26,7 @@ drop-in JUCE module that adds a finished activation UI on top of it.
 
 | | What it is | Where |
 | --- | --- | --- |
-| **Core SDK** | Header-only C++17 library: activation, polling, local RS256 validation, offline licenses, revocation, pluggable storage and HTTP. No framework. | [`include/moonbase/`](include/moonbase/) |
+| **Core SDK** | C++17 library, headers plus one bundled C file: activation, polling, local RS256, ML-DSA-65-ES384 and ML-DSA-44-ES256 validation, offline licenses, revocation, pluggable storage and HTTP. No framework. | [`include/moonbase/`](include/moonbase/) |
 | **`moonbase_licensing`** | Drop-in JUCE module. The core SDK plus a themeable activation UI, in-app updates, and zero third-party dependencies. | [`modules/moonbase_licensing/`](modules/moonbase_licensing/) |
 | **`OnlineUnlockStatus` bridge** | Copy-paste reference header that drives `juce::OnlineUnlockStatus` from Moonbase. You supply the UI. | [`examples/juce/`](examples/juce/) |
 | **Fingerprint spec** | The normative, language-neutral device id algorithm every Moonbase SDK implements, with conformance vectors. | [`FINGERPRINT_SPEC.md`](FINGERPRINT_SPEC.md) |
@@ -35,7 +35,7 @@ drop-in JUCE module that adds a finished activation UI on top of it.
 
 | | Core SDK | `moonbase_licensing` module | `OnlineUnlockStatus` bridge |
 | --- | --- | --- | --- |
-| **Form** | Header-only library | Drop-in JUCE module | Copy-paste reference header |
+| **Form** | Headers plus one C file | Drop-in JUCE module | Copy-paste reference header |
 | **Built-in UI** | No | Yes, themeable and animated | No, you build it |
 | **Requires** | CMake 3.20, C++17 | JUCE 6.1.3+, C++17 | JUCE 7+, plus the core SDK |
 | **Third-party deps** | CURL, OpenSSL, nlohmann_json | None | Inherits the core SDK's |
@@ -65,7 +65,7 @@ target_link_libraries(your_app PRIVATE moonbase::licensing)
 moonbase::licensing_options options;
 options.endpoint   = "https://your-tenant.moonbase.sh";
 options.product_id = "your-product";
-options.public_key = embedded_public_key_pem;
+options.key_set    = embedded_key_set_json;   // or public_key = embedded_public_key_pem
 
 moonbase::licensing licensing(options);
 auto request = licensing.request_activation();   // send the user to request.browser_url
@@ -87,7 +87,7 @@ using namespace moonbase::juce_integration;
 ActivationConfig config;
 config.endpoint  = "https://your-tenant.moonbase.sh";
 config.productId = "your-product";
-config.publicKey = embeddedPublicKeyPem;
+config.keySet    = embeddedKeySetJson;       // or publicKey = embeddedPublicKeyPem
 
 addAndMakeVisible(activation = std::make_unique<ActivationComponent>(config));
 ```

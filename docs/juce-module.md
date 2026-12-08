@@ -24,7 +24,7 @@ This one is too — it has **no third-party dependencies**:
 | --- | --- |
 | HTTP | `juce::WebInputStream` (`juce_http_transport`), so no HTTP library of its own |
 | JSON | bundled `nlohmann/json` single header (in the module's `vendor/`) |
-| RS256 JWT verification | OS-native: **Security.framework** (macOS/iOS), **CNG/bcrypt** (Windows), system **libcrypto** (Linux) |
+| License token signatures | RS256 and the ECDSA half of ML-DSA-65-ES384 and ML-DSA-44-ES256 OS-native: **Security.framework** (macOS/iOS), **CNG/bcrypt** (Windows), system **libcrypto** (Linux). The ML-DSA half on the bundled [mldsa-native](../include/moonbase/detail/mldsa/README.md), a C file the module compiles itself |
 
 So a downstream project adds the module and builds, with nothing to `brew` or
 `vcpkg` install. *(Linux is the one platform with caveats: the module links the
@@ -48,6 +48,12 @@ juce_add_module(external/moonbase-cpp/modules/moonbase_licensing)
 target_link_libraries(MyPlugin PRIVATE moonbase_licensing)
 ```
 
+One file of the module is C (`moonbase_licensing_mldsa.c`, the bundled ML-DSA
+verifier), so your project needs the C language enabled. `project()` enables C and C++
+unless you pass `LANGUAGES`; if yours lists them, add `C`. Without it CMake skips the
+file, and linking fails on undefined `moonbase_mldsa44_verify` and
+`moonbase_mldsa65_verify` symbols.
+
 **CMake, through FetchContent**
 
 Fetch the repository instead and turn on `MOONBASE_JUCE_MODULE_ONLY`. The build
@@ -70,7 +76,8 @@ target_link_libraries(MyPlugin PRIVATE moonbase_licensing)
 
 **Projucer** — *Modules → Add a module from a specified folder…* → select
 `modules/moonbase_licensing`. The bundled SDK headers and `nlohmann/json` resolve
-from the module's own search paths.
+from the module's own search paths, and the Projucer compiles the module's C file
+along with its C++ one.
 
 `juce_animation` is deliberately *not* a declared dependency, since the API the
 module needs from it only exists from JUCE 8.0.4. The module detects it: link it
@@ -106,11 +113,17 @@ using namespace moonbase::juce_integration;
 ActivationConfig config;
 config.endpoint    = "https://your-tenant.moonbase.sh";
 config.productId   = "your-product";
-config.publicKey   = embeddedPublicKeyPem;
+config.keySet      = embeddedKeySetJson;   // or publicKey = embeddedPublicKeyPem
 config.productName = "Your Plugin";
 config.manufacturerName = "Your Manufacturer";
 config.accent      = juce::Colour(0xff186cdc);
 ```
+
+`keySet` is your account's license keys as a JWK Set, from Account settings > Developer
+in your Moonbase account (your account also serves it at
+`https://<account-id>.moonbase.sh/api/key/jwks/licenses`). `publicKey`, the RSA key as
+PEM, still works in place of it or beside it. See
+[Key set or public key](core-sdk.md#key-set-or-public-key) for what the key set adds.
 
 Embed in a plugin editor:
 
@@ -523,7 +536,8 @@ Two automated suites cover the module:
   routing (Welcome / Details / Trial), expired-offline-license removal, online revoke vs.
   local forget vs. unreachable, and the offline activation round-trip. Tokens are signed
   with OpenSSL and verified by the module's native crypto backend, so the suite also
-  exercises cross-backend RS256 parity.
+  exercises cross-backend RS256 parity, and it runs the shared signature vectors,
+  both post-quantum composites included, on that backend.
 - **Visual** ([`tests/visual/`](../tests/visual/)) renders every screen offscreen to PNGs
   for Argos diffing.
 
@@ -564,7 +578,7 @@ config.onDiagnostic = [] (const juce::String& message) {
 ```
 
 It is invoked on the message thread. A missing or malformed `endpoint` / `productId` /
-`publicKey` does not throw out of construction; the component shows an Error state and the
+`publicKey` / `keySet` does not throw out of construction; the component shows an Error state and the
 reason is reported through this sink (and `DBG` in debug builds).
 
 **Escape hatch:** on the license details screen, double-clicking the green "Active" pill

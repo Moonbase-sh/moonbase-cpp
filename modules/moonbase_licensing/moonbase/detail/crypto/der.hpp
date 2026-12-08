@@ -2,7 +2,8 @@
 
 // Minimal DER/TLV reader, just enough to normalize an RSA public key into
 // PKCS#1 `RSAPublicKey` form and (for the Windows CNG backend) split it into
-// its modulus and exponent. Accepted inputs: PEM SPKI
+// its modulus and exponent, plus the few encoders and the ECDSA signature
+// reader the key set needs (see the end of this file). Accepted inputs: PEM SPKI
 // (`-----BEGIN PUBLIC KEY-----`), PEM PKCS#1 (`-----BEGIN RSA PUBLIC KEY-----`),
 // and raw base64 of either DER encoding.
 //
@@ -11,7 +12,9 @@
 // then hands the DER to OpenSSL; the Apple and Windows backends normalize it
 // with the reader below.
 
+#include <algorithm>
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -180,6 +183,136 @@ inline rsa_components parse_rsa_pkcs1(const std::vector<unsigned char>& pkcs1)
 
     return rsa_components{strip(modulus.content, modulus.length),
                           strip(exponent.content, exponent.length)};
+}
+
+// The tag-length header of a DER element, in the minimal form.
+inline void append_header(std::vector<unsigned char>& out, unsigned char tag, std::size_t length)
+{
+    out.push_back(tag);
+    if (length < 0x80U) {
+        out.push_back(static_cast<unsigned char>(length));
+        return;
+    }
+    unsigned char bytes[sizeof(std::size_t)]{};
+    std::size_t count = 0;
+    for (std::size_t rest = length; rest != 0; rest >>= 8U) {
+        bytes[count++] = static_cast<unsigned char>(rest & 0xFFU);
+    }
+    out.push_back(static_cast<unsigned char>(0x80U | count));
+    while (count != 0) {
+        out.push_back(bytes[--count]);
+    }
+}
+
+// A non-negative big-endian integer as a DER INTEGER: leading zero bytes
+// dropped, and one 0x00 put back when the high bit would make it negative.
+inline void append_unsigned_integer(std::vector<unsigned char>& out, const unsigned char* bytes,
+                                    std::size_t length)
+{
+    while (length > 1 && bytes[0] == 0x00) {
+        ++bytes;
+        --length;
+    }
+    const bool pad = length == 0 || (bytes[0] & 0x80U) != 0;
+    append_header(out, 0x02, length + (pad ? 1U : 0U));
+    if (pad) {
+        out.push_back(0x00);
+    }
+    out.insert(out.end(), bytes, bytes + length);
+}
+
+// PKCS#1 `RSAPublicKey` DER from a modulus and exponent as big-endian bytes, as
+// a JWK carries them in `n` and `e`.
+inline std::vector<unsigned char> encode_rsa_pkcs1(const std::vector<unsigned char>& modulus,
+                                                   const std::vector<unsigned char>& exponent)
+{
+    std::vector<unsigned char> integers;
+    append_unsigned_integer(integers, modulus.data(), modulus.size());
+    append_unsigned_integer(integers, exponent.data(), exponent.size());
+
+    std::vector<unsigned char> out;
+    append_header(out, 0x30, integers.size());
+    out.insert(out.end(), integers.begin(), integers.end());
+    return out;
+}
+
+// The curves an ECDSA half of a composite signature is on. Each comes with its
+// own hash, as ES256 and ES384 pair them: SHA-256 for P-256, SHA-384 for P-384.
+enum class ecdsa_curve { p256, p384 };
+
+// The size in bytes of a coordinate on the curve, and so of r and of s.
+constexpr std::size_t ecdsa_coordinate_length(ecdsa_curve curve) noexcept
+{
+    return curve == ecdsa_curve::p256 ? 32 : 48;
+}
+
+// The size in bytes of the uncompressed point 0x04 || X || Y.
+constexpr std::size_t ecdsa_point_length(ecdsa_curve curve) noexcept
+{
+    return 1 + 2 * ecdsa_coordinate_length(curve);
+}
+
+// A DER `Ecdsa-Sig-Value` (SEQUENCE { INTEGER r, INTEGER s }) as r || s, each
+// as wide as a coordinate on the curve: the form CNG verifies, and the one every
+// Moonbase SDK reads the signature into. Empty for anything but the exact,
+// minimal encoding: no trailing bytes, no needless leading zeros, no negative
+// integers, nothing wider than a coordinate. Every Moonbase SDK reads the ECDSA
+// half of a composite signature this strictly, so they accept and refuse the
+// same tokens.
+inline std::optional<std::vector<unsigned char>> ecdsa_signature_to_fixed(const unsigned char* der,
+                                                                          std::size_t length,
+                                                                          ecdsa_curve curve)
+{
+    const std::size_t coordinate = ecdsa_coordinate_length(curve);
+    // Two integers of up to coordinate + 1 bytes keep the length in short form.
+    if (length < 8 || length > 2 + 2 * (2 + coordinate + 1) || der[0] != 0x30 || der[1] != length - 2) {
+        return std::nullopt;
+    }
+
+    std::vector<unsigned char> result(2 * coordinate);
+    std::size_t position = 2;
+    for (std::size_t integer = 0; integer < 2; ++integer) {
+        if (position + 2 > length || der[position] != 0x02) {
+            return std::nullopt;
+        }
+        std::size_t size = der[position + 1];
+        std::size_t start = position + 2;
+        if (size < 1 || size > coordinate + 1 || start + size > length
+            || (der[start] & 0x80U) != 0
+            || (size > 1 && der[start] == 0 && (der[start + 1] & 0x80U) == 0)) {
+            return std::nullopt;
+        }
+
+        position = start + size;
+        if (der[start] == 0 && size > 1) {
+            ++start;
+            --size;
+        }
+        if (size > coordinate) {
+            return std::nullopt;
+        }
+        std::copy(der + start, der + start + size,
+                  result.begin() + static_cast<std::ptrdiff_t>(integer * coordinate + coordinate - size));
+    }
+    if (position != length) {
+        return std::nullopt;
+    }
+    return result;
+}
+
+// r || s back as the minimal DER `Ecdsa-Sig-Value`, which is what
+// Security.framework and OpenSSL verify. r and s are each half of signature.
+inline std::vector<unsigned char> encode_ecdsa_signature(const std::vector<unsigned char>& signature)
+{
+    const std::size_t half = signature.size() / 2;
+    std::vector<unsigned char> integers;
+    append_unsigned_integer(integers, signature.data(), half);
+    append_unsigned_integer(integers, signature.data() + half, half);
+
+    std::vector<unsigned char> out;
+    append_header(out, 0x30, integers.size());
+    out.insert(out.end(), integers.begin(), integers.end());
+    return out;
 }
 
 } // namespace moonbase::detail::crypto::der
