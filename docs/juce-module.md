@@ -250,6 +250,10 @@ of your own that checks the earlier license. [Migrating licenses from another
 system](license-migration.md) covers the endpoint, when the module tries again after a
 failure, and why it stops for good once the customer deactivates the computer.
 
+Moving from Moonbase's earlier JUCE module, `moonbase_JUCEClient`, needs no endpoint:
+`config.juceClientLicenseFile` names the license it kept, which Moonbase converts the same
+way. See [Moving from `moonbase_JUCEClient`](#moving-from-moonbase_juceclient).
+
 ## Gating
 
 For correctness in a plugin, give the **processor** the controller (so license state
@@ -460,6 +464,17 @@ published format, the historical resolver only vouches for a binding if the plug
 still ships the JUCE version that created it, so do not combine this upgrade with a
 JUCE major bump. Full options in
 [Migrating from 3.x](migration-3x.md).
+
+### Moving from `moonbase_JUCEClient`
+
+A plugin moving from Moonbase's earlier JUCE module names the license that module kept in
+`config.juceClientLicenseFile`, and on its first start the controller has Moonbase
+convert it: the user doesn't activate again, and keeps their seat and their trial. When
+that is the same file as `config.licenseFile`, the converted license replaces it. The
+default resolver then also accepts the device id the old module bound, so conversion
+moves each device to the id above. To keep binding the old id instead, set
+`config.deviceIdResolver` to a `juce_client_device_id_resolver`. See
+[Migrating from `moonbase_JUCEClient`](migration-juceclient.md).
 
 ### iOS and Android use a scoped identity
 

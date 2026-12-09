@@ -1219,6 +1219,20 @@ TEST_CASE("validate_token_online persists when should_persist returns true")
     CHECK(stored->token == refreshed_token);
 }
 
+TEST_CASE("convert_legacy_license returns the license it converts, without storing it")
+{
+    facade_fixture fixture;
+    const auto converted = fixture.make_token(moonbase::tests::default_claims());
+    fixture.transport->responses.push_back(http_response{200, {}, converted});
+
+    const auto returned = fixture.instance.convert_legacy_license("legacy");
+
+    CHECK(returned.token == converted);
+    CHECK_FALSE(fixture.instance.store().load_local_license().has_value());
+    REQUIRE(fixture.transport->requests.size() == 1);
+    CHECK(fixture.transport->requests.front().url.find("/api/client/licenses/demo-app/convert") != std::string::npos);
+}
+
 TEST_CASE("validate_token_online does not invoke should_persist on the throttle fast path")
 {
     facade_fixture fixture;
