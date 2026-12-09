@@ -4,7 +4,7 @@ set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 
 project(moonbase_cpp
     # VERSION is managed by semantic-release; do not edit by hand.
-    VERSION 4.17.0
+    VERSION 4.18.0
     DESCRIPTION "C++ SDK for Moonbase license activation: headers plus one bundled C file"
     LANGUAGES CXX C)
 

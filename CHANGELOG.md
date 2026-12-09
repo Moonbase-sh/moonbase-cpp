@@ -1,3 +1,10 @@
+# [4.18.0](https://github.com/Moonbase-sh/moonbase-cpp/compare/v4.17.0...v4.18.0) (2026-12-09)
+
+
+### Features
+
+* convert moonbase_JUCEClient licenses so users move without activating again ([#59](https://github.com/Moonbase-sh/moonbase-cpp/issues/59)) ([eb6b352](https://github.com/Moonbase-sh/moonbase-cpp/commit/eb6b352214f46e736edb51e8b937b3523f4f0f4e))
+
 # [4.17.0](https://github.com/Moonbase-sh/moonbase-cpp/compare/v4.16.1...v4.17.0) (2026-12-08)
 
 
