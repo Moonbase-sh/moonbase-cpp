@@ -1,9 +1,9 @@
 // Single compilation unit for the moonbase_licensing JUCE module.
 //
 // On Apple platforms JUCE compiles moonbase_licensing.mm instead, which simply
-// #includes this file so the same body builds as Objective-C++ (the Apple
-// crypto backend uses Security.framework). Everything the module defines is
-// funneled through here so there is exactly one translation unit.
+// #includes this file so the same body builds as Objective-C++. Everything the
+// module defines is funneled through here so there is exactly one translation
+// unit.
 
 #ifdef MOONBASE_LICENSING_H_INCLUDED
  /* When you add this cpp file to your project, you mustn't include it in a file
