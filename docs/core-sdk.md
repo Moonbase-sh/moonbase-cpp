@@ -4,7 +4,8 @@ The C++17 library at [`include/moonbase/`](../include/moonbase/): headers, plus 
 bundled C file that the CMake target compiles for you. It covers activation requests,
 polling for fulfilled activations, trials, local validation of RS256, ML-DSA-65-ES384 and
 ML-DSA-44-ES256 license tokens, cross-SDK device fingerprinting, offline (machine-file)
-activation, revocation, and overridable license storage. No UI, no framework.
+activation, revocation, recording customer activities, and overridable license storage.
+No UI, no framework.
 
 Building a JUCE plugin? The [`moonbase_licensing` module](juce-module.md) wraps this
 same core and adds a ready-made activation UI.
@@ -571,6 +572,64 @@ The add-on calls refuse in two ways, and only one of them is about the license:
 | `operation_not_supported_error` | The add-on can't be activated or tried from this license: it is not included in the license, a trial was asked for from an offline license, or the token is a trial. The license is fine |
 | `license_invalid_error`, `license_expired_error` | The license itself is no longer good, as from `validate_token_online` |
 
+## Recording activities
+
+Record what the customer does in the app, such as turning on a feature or exporting a
+project. Segments in Moonbase can match on these activities, their product and their
+properties, so a campaign or automation can reach the customers who did something, or
+never did.
+
+```cpp
+licensing.record_activity("enabled_feature", {{"feature", "sidechain"}, {"presets", 3}});
+```
+
+`record_activity` records it for the customer the stored license or trial belongs to,
+about the product the SDK is configured for. The third argument, a
+`record_activity_options`, takes a `product_id` for another product (an empty string for
+none), an `occurred_at` for when it happened (at most 7 days ago, defaulting to when
+Moonbase receives it) and an `id` of your own, which Moonbase records once however often
+it is sent, so a retry is safe. It returns `true` once recorded, and `false` when Moonbase
+skipped it because the account has no such product or customer, or it happened more than 7
+days ago.
+
+It throws `no_eligible_license_error`, without contacting the API, when there is no stored
+license, or the stored one is a trial started without an account, which has no customer to
+record it for. It also throws, before sending anything, `storage_error` when the store can't
+be read, and `configuration_error` for a blank name or properties that aren't a JSON
+object. A failed request is an `api_error` (or a `store_closed_error`), never a reason to
+delete the stored license, which recording leaves alone. A 400 means Moonbase refused the
+activity, and its `detail()` says why; a 429 means the account has reached its daily limit.
+Recording is best-effort, so catch and carry on. It is also a blocking network call: make it
+from a thread of your own, never the audio thread or the UI thread. The JUCE module's
+`ActivationController::recordActivity` does that for you.
+
+A name is 1 to 64 letters, digits, spaces and `_ . : -`, starting with a letter or digit,
+and case-sensitive. An activity takes at most 25 properties, as a JSON object, each keyed by
+1 to 64 letters, digits and `_ . : -`, with a string (at most 500 characters), number or
+boolean value; `null` and empty values are left out. Moonbase judges these rules, not the
+SDK, so breaking one is the 400 above.
+
+To send several at once, such as those the app kept while it was offline, use
+`licensing.activities().record` with the license token. It takes 1 to 25 activities, and one
+that breaks the rules above fails the request and records nothing. An empty list, a blank
+name or a blank token throws `configuration_error` without contacting the API:
+
+```cpp
+if (auto stored = licensing.store().load_local_license()) {
+    moonbase::activity exported;
+    exported.name = "exported_mix";
+    exported.properties = {{"format", "wav"}};
+    exported.occurred_at = exported_at; // a std::chrono::system_clock::time_point
+    exported.id = export_id;            // your own id, so a retry records it once
+
+    const auto result = licensing.activities().record({exported}, stored->token);
+    // result.recorded, and result.skipped: each skipped activity's index and reason
+}
+```
+
+A skipped activity's `reason` is `ProductNotFound`, `OccurredAtOutOfRange` or
+`CustomerNotFound`, and the rest of the batch is still recorded.
+
 ## Errors
 
 Everything the SDK throws derives from `moonbase::moonbase_error`, whose `type()`
@@ -587,10 +646,10 @@ trying again can help:
 | `trial_expired_error` | `request_trial` found this device's trial has ended. A `license_expired_error`; `trial()` has the ended trial | Say when it ended, and offer to buy |
 | `store_closed_error` | The merchant closed their Moonbase account. No verdict on the license | Treat it like being offline |
 | `activation_request_error` | A browser activation request can never complete | Start a new request |
-| `no_eligible_license_error` | No seat of an add-on to give, or, from `migrate_license`, no license of the product with a seat free. No verdict on the license | Offer to buy, or to free a seat |
+| `no_eligible_license_error` | No seat of an add-on to give, or, from `migrate_license`, no license of the product with a seat free. From `record_activity`: no stored license, or a trial started without an account. No verdict on the license | Offer to buy, or to free a seat. From `record_activity`, carry on |
 | `license_not_revocable_error` | `revoke_activation` on a license only the seller can revoke. No verdict on the license | Keep the license, and hide the "Deactivate" action (`is_revocable`) |
 | `operation_not_supported_error` | The call can't apply to this license: revoking an offline or trial license, or an add-on it can't take. From `request_trial`: the product offers no trial this call can start | Keep the license. For trials that need an account, use `request_activation` |
-| `configuration_error` | Bad options, or a device id resolver that returned an empty id | Fix the setup |
+| `configuration_error` | Bad options, a device id resolver that returned an empty id, or an activity with a blank name or token | Fix the setup |
 
 How each call maps what the API returns:
 
@@ -617,6 +676,7 @@ How each call maps what the API returns:
 | | 404 | `api_error` |
 | `inventory_client` | 403 with `errorType: ReleaseNotCovered` | `release_not_covered_error` with the upgrade link: the customer's licenses don't cover the release |
 | | any other failure but a closed store | `api_error` with the status; these endpoints never judge the license |
+| `record_activity`, `activity_client::record` | any failure but a closed store (a 400 refusing the activity, a 401, a 429 at the daily limit) | `api_error` with the status; recording never judges the license |
 | any | 410 with `errorType: StoreClosed` | `store_closed_error`, read before the status |
 | any | 429, 5xx, a transport failure | `api_error` |
 

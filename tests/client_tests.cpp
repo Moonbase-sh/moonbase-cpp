@@ -13,6 +13,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "moonbase/activities.hpp"
 #include "moonbase/client.hpp"
 #include "moonbase/device_id_resolver.hpp"
 #include "moonbase/inventory.hpp"
@@ -1202,6 +1203,19 @@ TEST_CASE("every endpoint reports a closed store as store_closed_error")
         const inventory_client inventory(options, transport);
         expect_store_closed([&] { (void)inventory.get_release("", "token"); });
         expect_store_closed([&] { (void)inventory.get_download_url("Mac", "token"); });
+    }
+
+    SUBCASE("activities")
+    {
+        licensing_options options;
+        options.endpoint = "https://demo.moonbase.sh";
+        options.product_id = "demo-app";
+        auto transport = std::make_shared<moonbase::tests::recording_transport>(
+            std::deque<http_response>{store_closed});
+        const activity_client activities(options, transport);
+        activity value;
+        value.name = "opened_app";
+        expect_store_closed([&] { (void)activities.record({value}, "token"); });
     }
 }
 

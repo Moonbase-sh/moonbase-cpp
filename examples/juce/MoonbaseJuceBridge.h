@@ -684,6 +684,63 @@ public:
             });
     }
 
+    // Records an activity, such as "enabled_feature", for the customer the
+    // stored license or trial belongs to, for segments in Moonbase to match on
+    // (moonbase::licensing::record_activity). Fire and forget: the request runs
+    // on a juce::Thread, so this returns at once.
+    //
+    // Best-effort: a failure says nothing about the license and is not
+    // retried. onComplete, when given, runs on the JUCE message thread with
+    // whether Moonbase recorded it and, when it didn't, why: no stored license,
+    // a trial started without an account, an activity Moonbase skipped, or a
+    // failed request. It never runs once the bridge is gone.
+    //
+    // Message thread only: the weak reference it takes isn't safe to create
+    // from two threads at once. From processBlock, set an atomic flag and
+    // record from the message thread.
+    //
+    // The thread is detached and outlives the bridge until its request ends.
+    // In a plugin, don't record while the plugin is being torn down: the host
+    // may unload the binary before the thread finishes. The moonbase_licensing
+    // module's ActivationController::recordActivity joins its workers instead.
+    void recordActivityAsync(const juce::String& name,
+                             nlohmann::json properties = nlohmann::json::object(),
+                             moonbase::record_activity_options options = {},
+                             std::function<void(bool recorded, const juce::String& message)> onComplete = {})
+    {
+        JUCE_ASSERT_MESSAGE_THREAD
+        juce::WeakReference<MoonbaseUnlockStatus> safeThis(this);
+        auto licensingHandle = licensing_;
+
+        juce::Thread::launch(
+            [licensingHandle, safeThis, name = name.toStdString(), properties = std::move(properties),
+             options = std::move(options), cb = std::move(onComplete)]() mutable
+            {
+                bool recorded = false;
+                juce::String message;
+                try
+                {
+                    recorded = licensingHandle->record_activity(name, std::move(properties), options);
+                    if (! recorded)
+                        message = "Moonbase skipped the activity: the account has no such product or customer, "
+                                  "or it happened more than 7 days ago.";
+                }
+                catch (const std::exception& ex)
+                {
+                    message = juce::String::fromUTF8(ex.what());
+                }
+
+                if (! cb)
+                    return;
+                juce::MessageManager::callAsync(
+                    [safeThis, recorded, message, cb = std::move(cb)]
+                    {
+                        if (safeThis.get() != nullptr)
+                            cb(recorded, message);
+                    });
+            });
+    }
+
     // Begins a new browser activation. Returns the URL to hand to
     // juce::URL::launchInDefaultBrowser. Throws moonbase::api_error on
     // network/server failure.

@@ -401,6 +401,29 @@ and a throw would unwind through JUCE's own code; the license simply goes unmatc
 To accept a weaker host-name id instead, pass a resolver configured with
 `moonbase::moonbase_device_id_resolver_options::fallback = moonbase::device_id_fallback::device_name`.
 
+## Recording activities
+
+Record what the customer does in the app, such as turning on a feature or exporting a mix,
+for segments in Moonbase to match on:
+
+```cpp
+unlockStatus.recordActivityAsync("exported_mix", {{"format", "wav"}});
+```
+
+It records the activity for the customer the stored license or trial belongs to, through
+`moonbase::licensing::record_activity`, which the
+[core SDK guide](core-sdk.md#recording-activities) describes with its rules and options. The
+request runs on a `juce::Thread`, so the call returns at once. Recording is best-effort: a
+failure says nothing about the license, and nothing is retried. An optional callback runs
+on the message thread with whether Moonbase recorded it and, when it didn't, why (no stored
+license, a trial started without an account, an activity Moonbase skipped, or a failed
+request). Call it from the message thread; from `processBlock`, set an atomic flag and
+record from the message thread. The thread it starts is detached and finishes its request
+even after the bridge is gone, so in a plugin, don't record while the plugin is being torn
+down. The [`moonbase_licensing` module](juce-module.md#recording-activities)'s
+`ActivationController::recordActivity` doesn't have that limit: destroying the controller
+cancels a request still running and waits for it.
+
 ## Metadata helper
 
 `applyJuceMetadata(options, opts)` merges keys into `options.metadata`

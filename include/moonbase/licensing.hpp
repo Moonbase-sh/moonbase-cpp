@@ -8,6 +8,7 @@
 #include <string_view>
 #include <utility>
 
+#include "moonbase/activities.hpp"
 #include "moonbase/client.hpp"
 // Before 4.0.0 this header pulled in fingerprint.hpp and default_fingerprint.hpp,
 // so a consumer including only <moonbase/licensing.hpp> could name
@@ -81,6 +82,7 @@ public:
         }
         validator_ = std::make_shared<license_validator>(options_, device_ids_);
         client_ = std::make_shared<license_client>(options_, device_ids_, validator_, transport_);
+        activities_ = std::make_shared<activity_client>(options_, transport_);
     }
 
     // Starts a browser activation. Poll the returned request with
@@ -474,6 +476,53 @@ public:
         }
     }
 
+    // Records an activity, such as "enabled_feature", for the customer the stored
+    // license or trial belongs to, about the product the SDK is configured for
+    // unless options.product_id names another (or, as an empty string, none).
+    // Segments in Moonbase can match on it, its product and its properties.
+    // Returns true once recorded, and false when Moonbase skipped it because the
+    // account has no such product or customer, or it happened more than 7 days ago.
+    //
+    // Throws no_eligible_license_error, without contacting the API, when there is
+    // no stored license, or it is a trial started without an account, which has
+    // no customer to record the activity for, and storage_error when the store
+    // can't be read. Otherwise it throws as activity_client::record does: an
+    // api_error or store_closed_error, never a reason to delete the stored
+    // license, which it leaves alone. To record several at once, such as those
+    // the app kept while it was offline, use activities().record with the
+    // license token.
+    //
+    // Recording is best-effort: catch and carry on. A blocking network call, so
+    // keep it off the audio and UI threads (the JUCE module's
+    // ActivationController::recordActivity does that for you).
+    bool record_activity(std::string_view name,
+                         nlohmann::json properties = nlohmann::json::object(),
+                         const record_activity_options& options = {}) const
+    {
+        // Read under the store's lock, as every other read here is: a file store
+        // deletes a file it can't parse, and one caught mid-write by a store that
+        // had to write in place looks just like that. Released before the request.
+        const auto stored = [this] {
+            auto cross_process_guard = store_->lock_for_update();
+            return store_->load_local_license();
+        }();
+        if (!stored) {
+            throw no_eligible_license_error("There is no stored license to record the activity for");
+        }
+        if (!detail::has_signed_in_customer(*stored)) {
+            throw no_eligible_license_error(
+                "A trial started without an account has no customer to record the activity for");
+        }
+
+        activity value;
+        value.name = std::string(name);
+        value.properties = std::move(properties);
+        value.product_id = options.product_id;
+        value.occurred_at = options.occurred_at;
+        value.id = options.id;
+        return activities_->record({std::move(value)}, stored->token).recorded > 0;
+    }
+
     [[nodiscard]] license_store& store() noexcept { return *store_; }
     [[nodiscard]] const license_store& store() const noexcept { return *store_; }
 
@@ -482,6 +531,11 @@ public:
 
     [[nodiscard]] license_validator& validator() noexcept { return *validator_; }
     [[nodiscard]] const license_validator& validator() const noexcept { return *validator_; }
+
+    // Activities of the customer a license belongs to, for segments in Moonbase
+    // to match on.
+    [[nodiscard]] activity_client& activities() noexcept { return *activities_; }
+    [[nodiscard]] const activity_client& activities() const noexcept { return *activities_; }
 
     [[nodiscard]] moonbase::device_id_resolver& device_resolver() noexcept { return *device_ids_; }
     [[nodiscard]] const moonbase::device_id_resolver& device_resolver() const noexcept { return *device_ids_; }
@@ -569,6 +623,7 @@ private:
     std::shared_ptr<http_transport> transport_;
     std::shared_ptr<license_validator> validator_;
     std::shared_ptr<license_client> client_;
+    std::shared_ptr<activity_client> activities_;
     mutable std::mutex validate_mutex_;
 };
 
