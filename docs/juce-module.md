@@ -868,6 +868,49 @@ Moonbase didn't name one), and `lockReason()` is `LockReason::NotCovered`.
 `config.notCoveredTitleText()` and `config.notCoveredBodyText()` give the built-in copy,
 which `config.strings.notCoveredTitle` and `notCoveredBody` override.
 
+## Recording activities
+
+Record what the customer does in the plugin, such as turning on a feature or exporting a
+mix. Segments in Moonbase can match on these activities, their product and their
+properties, so a campaign or automation can reach the customers who did something, or
+never did:
+
+```cpp
+activation->controller().recordActivity ("exported_mix", { { "format", "wav" } });
+```
+
+It records the activity for the customer the stored license or trial belongs to, about
+this product (`moonbase::licensing::record_activity`, which the
+[core SDK guide](core-sdk.md#recording-activities) describes with its rules). The third
+argument, a `moonbase::record_activity_options`, takes another `product_id` (an empty
+string for none), an `occurred_at` and an `id` of your own, which Moonbase records once
+however often it is sent.
+
+It is fire and forget. The call returns at once, and Moonbase is asked on a thread the
+controller keeps for activities, one at a time, so neither the message thread, a license
+check nor an add-on call ever waits on it. Recording is best-effort: a failure goes to `onDiagnostic`, is not
+retried, and changes nothing about the license. To hear how it went, pass a callback, which
+runs on the message thread:
+
+```cpp
+controller.recordActivity ("enabled_feature", { { "feature", "sidechain" } }, {},
+                           [] (bool recorded, const juce::String& message)
+                           {
+                               if (! recorded)
+                                   DBG ("Not recorded: " << message);
+                           });
+```
+
+`recorded` is false when there is no stored license, when it is a trial started without an
+account (which has no customer to record it for), when Moonbase skipped the activity (no
+such product or customer, or it happened more than 7 days ago), and when the request failed;
+`message` says which. The callback never runs once the controller is gone, and activities still
+waiting then are dropped.
+
+Call it on the message thread, like the rest of the controller. It allocates, so not from
+`processBlock`: there, set an atomic flag and record the activity from a timer on the
+message thread.
+
 ## Telemetry / analytics
 
 Off by default. One flag attaches JUCE system + host metadata to every activation and

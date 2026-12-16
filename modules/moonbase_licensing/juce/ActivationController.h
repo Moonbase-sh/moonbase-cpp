@@ -339,6 +339,33 @@ public:
 
     [[nodiscard]] const AddOnsInfo& addOns() const noexcept { return addOns_; }
 
+    //== Activities ============================================================
+    // Records an activity, such as "enabled_feature", for the customer the
+    // stored license or trial belongs to, about this product unless
+    // options.product_id names another (moonbase::licensing::record_activity).
+    // Segments in Moonbase can match on it, its product and its properties:
+    //
+    //     controller.recordActivity ("exported_mix", { { "format", "wav" } });
+    //
+    // Fire and forget: it returns at once and Moonbase is asked on a thread of
+    // its own, one activity at a time, so it never blocks the message thread or
+    // holds up a license check. Best-effort: a failure changes nothing about the
+    // license, goes to onDiagnostic, and is not retried. onComplete, when given,
+    // runs on the message thread with whether Moonbase recorded it and, when it
+    // didn't, why: no stored license, a trial started without an account (no
+    // customer to record it for), Moonbase skipped it (no such product or
+    // customer, or more than 7 days ago), or the request failed. It never runs
+    // once the controller is gone, and activities still waiting then are dropped.
+    //
+    // Message thread only, like the rest of the controller (debug builds
+    // assert). It allocates and takes a lock, so not for processBlock: there,
+    // set an atomic flag and record the activity from a timer on the message
+    // thread.
+    void recordActivity(const juce::String& name,
+                        nlohmann::json properties = nlohmann::json::object(),
+                        moonbase::record_activity_options options = {},
+                        std::function<void(bool recorded, const juce::String& message)> onComplete = {});
+
     //== Offline activation ====================================================
     bool saveOfflineRequest(const juce::File& destination); // writes the device token
     void setOfflineResponse(const juce::File& responseFile);
@@ -646,6 +673,15 @@ private:
     // instances. Shared with the workers, which outlive no one: the destructor
     // joins them.
     std::shared_ptr<std::mutex> onlineCalls_ = std::make_shared<std::mutex>();
+
+    //== Activities ============================================================
+    // recordActivity() sends on a worker of its own, started by the first call,
+    // so however many the app records and however slow they are, threadPool_
+    // stays free for the license and add-ons. One thread: one at a time, in order.
+    // Stopped beside threadPool_ in the destructor.
+    std::unique_ptr<detail::WorkerPool> activityWorker_;
+    // Runs on each worker thread as it exits (Android: detach it from the VM).
+    std::function<void()> workerExitHook_;
 
     // Bumped by every state-changing entry point; async continuations capture it
     // and no-op if it has moved on by the time they run on the message thread.

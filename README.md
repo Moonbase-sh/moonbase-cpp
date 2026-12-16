@@ -130,6 +130,9 @@ your project and use `MoonbaseUnlockStatus` wherever you use
   with prices for an in-app store; the module has a screen for it.
 - **In-app updates.** The module surfaces a newer entitled release, shows its notes, and
   downloads the installer for the user's platform with progress.
+- **Customer activities.** Record what the customer does in the app, such as turning on a
+  feature or exporting a mix, for Moonbase segments to match on. The module sends them in
+  the background, so a plugin never waits on one.
 
 ## Reference implementations
 
@@ -153,9 +156,9 @@ fallback. It vendors the bridge header verbatim from this repo:
 
 | | |
 | --- | --- |
-| [Core SDK](docs/core-sdk.md) | Install, CMake options, activation, validation, revocation, add-ons, offline licenses, license migration, custom storage |
-| [JUCE module](docs/juce-module.md) | Setup, the flow, gating, add-ons, theming, updates, diagnostics, telemetry |
-| [`OnlineUnlockStatus` bridge](docs/juce.md) | Wiring, async activation, deactivation, gating, metadata |
+| [Core SDK](docs/core-sdk.md) | Install, CMake options, activation, validation, revocation, add-ons, activities, offline licenses, license migration, custom storage |
+| [JUCE module](docs/juce-module.md) | Setup, the flow, gating, add-ons, theming, updates, activities, diagnostics, telemetry |
+| [`OnlineUnlockStatus` bridge](docs/juce.md) | Wiring, async activation, deactivation, gating, activities, metadata |
 | [Device identity](docs/device-identity.md) | What the device id is made of, failure modes, diagnostics |
 | [Fingerprint spec](FINGERPRINT_SPEC.md) | The normative cross-SDK algorithm and stability contract |
 | [Security](docs/security.md) | What the SDK guarantees, what it leaves to you, and how to gate well |

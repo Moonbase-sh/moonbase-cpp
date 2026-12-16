@@ -508,6 +508,18 @@ inline void throw_if_not_revocable(const http_response& response)
     throw_api_error(response, problem);
 }
 
+// Recording an activity never judges the license the token belongs to, so every
+// failure but a closed store is an api_error carrying the status: a 400 whose
+// detail names the activity Moonbase refused (sending it again won't help), a 429
+// once the account's daily limit is reached, a 401 for a token it can't use.
+// None of them is a reason to delete the stored license.
+[[noreturn]] inline void throw_for_activity_problem(const http_response& response)
+{
+    const auto problem = parse_problem(response.body);
+    throw_if_store_closed(problem);
+    throw_api_error(response, problem);
+}
+
 // The add-on endpoints answer about two things: the license the request carried,
 // and the add-on it asked for. Only an errorType about the license makes a 400 a
 // verdict on it (license_invalid_error, or license_expired_error), since an app

@@ -495,12 +495,13 @@ ActivationController::ActivationController(ActivationConfig config)
             // The workers are plain threads. JUCE's networking attaches them to
             // the VM, and Android aborts a thread that ends still attached, so
             // detach on the way out, as JUCE's own threads do.
-            threadPool_.setWorkerExitHook([vm]
+            workerExitHook_ = [vm]
             {
                 JNIEnv* attached = nullptr;
                 if (vm->GetEnv(reinterpret_cast<void**>(&attached), JNI_VERSION_1_2) == JNI_OK)
                     vm->DetachCurrentThread();
-            });
+            };
+            threadPool_.setWorkerExitHook(workerExitHook_);
         }
     }
 #endif
@@ -598,6 +599,8 @@ ActivationController::~ActivationController()
     if (cancelInFlight_)
         cancelInFlight_();
     threadPool_.stop();
+    if (activityWorker_)
+        activityWorker_->stop();
 }
 
 void ActivationController::setDeviceLabel(juce::String deviceName)
@@ -2803,6 +2806,74 @@ bool ActivationController::buySubProduct(const juce::String& subProductId)
         return true;
     }
     return false;
+}
+
+//==============================================================================
+void ActivationController::recordActivity(const juce::String& name,
+                                          nlohmann::json properties,
+                                          moonbase::record_activity_options options,
+                                          std::function<void(bool, const juce::String&)> onComplete)
+{
+    JUCE_ASSERT_MESSAGE_THREAD // allocates and locks: not for processBlock (see the header)
+
+    juce::WeakReference<ActivationController> safe(this);
+    if (licensing_ == nullptr)
+    {
+        // Misconfigured: there is nothing to record with, and the Error screen
+        // already says why. Unlike ensureReady(), this leaves the screen alone.
+        // A copy of the reason, and a check after the diagnostic, because a host
+        // may destroy the controller from either callback.
+        const auto why = configError_;
+        emitDiagnostic("recordActivity: skipped, the controller is not configured.");
+        if (onComplete && safe.get() != nullptr)
+            onComplete(false, why);
+        return;
+    }
+
+    if (activityWorker_ == nullptr)
+    {
+        activityWorker_ = std::make_unique<detail::WorkerPool>(1);
+        if (workerExitHook_)
+            activityWorker_->setWorkerExitHook(workerExitHook_);
+    }
+
+    activityWorker_->addJob([safe, licensing = licensing_, name = name.toStdString(), properties = std::move(properties),
+                             options = std::move(options), onComplete = std::move(onComplete)]() mutable
+    {
+        bool recorded = false;
+        juce::String message, diag;
+        const auto label = "recordActivity '" + juce::String::fromUTF8(name.c_str()) + "'";
+        try
+        {
+            // Reads the stored license here, off the message thread, and refuses
+            // with no_eligible_license_error when it has no customer.
+            recorded = licensing->record_activity(name, std::move(properties), options);
+            if (! recorded)
+            {
+                message = "Moonbase skipped the activity: the account has no such product or customer, "
+                          "or it happened more than 7 days ago.";
+                diag = label + " not recorded: " + message;
+            }
+        }
+        catch (const std::exception& ex)
+        {
+            message = juce::String::fromUTF8(ex.what());
+            diag = label + " not recorded: " + describeError(ex);
+        }
+
+        juce::MessageManager::callAsync([safe, recorded, message, diag, onComplete = std::move(onComplete)]
+        {
+            // A host may destroy the controller from either callback, so check
+            // again before the second, and touch nothing of ours after it.
+            auto* self = safe.get();
+            if (self == nullptr)
+                return;
+            if (diag.isNotEmpty())
+                self->emitDiagnostic(diag);
+            if (onComplete && safe.get() != nullptr)
+                onComplete(recorded, message);
+        });
+    });
 }
 
 //==============================================================================

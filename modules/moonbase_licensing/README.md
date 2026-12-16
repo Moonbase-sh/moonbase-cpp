@@ -50,6 +50,9 @@ Add the module, fill in three fields, show one component.
   the plugin opens, stays reachable from an "Update available" badge on the license
   screen, and "Skip this update" is remembered until a newer version ships. Opt out with
   `config.enableUpdatePrompt = false`.
+- **Customer activities.** `controller.recordActivity("exported_mix", {{"format", "wav"}})`
+  records what the customer did, for segments in Moonbase to match on. Fire and forget:
+  it never blocks the message thread, and a failure never touches the license.
 - **Zero third-party dependencies.** HTTP over `juce::WebInputStream`, JSON
   via a bundled `nlohmann/json`, and license token signatures (RS256 and the
   post-quantum ML-DSA-65-ES384 and ML-DSA-44-ES256) via OS-native crypto:
@@ -181,6 +184,9 @@ out, say) locks too, but stays stored, and the modal offers the upgrade.
   release. It pops automatically on open (`config.autoPresentUpdate`), downloads installers
   into `config.downloadDirectory` (defaults to Downloads), and is fully optional
   (`config.enableUpdatePrompt = false`).
+- **Record activities.** `controller().recordActivity()` records what the customer does,
+  such as turning on a feature, for Moonbase segments to match on (async, one at a time,
+  best-effort, with an optional completion callback).
 - **Licenses from another system.** `config.findLicenseToMigrate` returns the license an
   earlier licensing system left, and `start()` exchanges it for a Moonbase license so the
   customer doesn't activate again. See

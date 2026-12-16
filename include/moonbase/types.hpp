@@ -176,6 +176,17 @@ struct license {
     std::optional<bool> revocable;
 };
 
+namespace detail {
+
+// An authenticated customer has a real user id, while a trial started without an
+// account carries the nil GUID.
+inline bool has_signed_in_customer(const license& lic)
+{
+    return !lic.issued_to.id.empty() && lic.issued_to.id != "00000000-0000-0000-0000-000000000000";
+}
+
+} // namespace detail
+
 // The add-on as the license lists it, or nullptr when it doesn't. Takes the
 // add-on's own part of its product ID ("drum-kit") or its whole ID
 // ("my-app.drum-kit").

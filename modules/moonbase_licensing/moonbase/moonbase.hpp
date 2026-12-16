@@ -1,5 +1,6 @@
 #pragma once
 
+#include "moonbase/activities.hpp"
 #include "moonbase/client.hpp"
 // default_fingerprint.hpp and fingerprint.hpp are the deprecated-alias headers
 // for the pre-4.0.0 names. Kept in the umbrella so that including

@@ -180,6 +180,7 @@ if(NOT MOONBASE_JUCE_MODULE_ONLY)
 
         add_executable(moonbase_tests
             tests/main.cpp
+            tests/activity_tests.cpp
             tests/client_tests.cpp
             tests/device_id_resolver_tests.cpp
             tests/fingerprint_reader_tests.cpp

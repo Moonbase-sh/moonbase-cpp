@@ -62,17 +62,6 @@ struct download_target {
     std::string filename;
 };
 
-namespace detail {
-
-// An authenticated customer has a real user id, while an anonymous trial
-// carries the nil GUID.
-inline bool has_signed_in_customer(const license& lic)
-{
-    return !lic.issued_to.id.empty() && lic.issued_to.id != "00000000-0000-0000-0000-000000000000";
-}
-
-} // namespace detail
-
 // Whether `license` may download the installer of a release (from
 // get_release). Moonbase says so itself (downloads_allowed). Without that, from
 // an older Moonbase, it is worked out as Moonbase would for the common rules: a

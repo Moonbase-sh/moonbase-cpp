@@ -6369,6 +6369,218 @@ TEST_CASE("an app that migrates nothing leaves the migration unsettled when a li
 }
 
 //==============================================================================
+// recordActivity
+//==============================================================================
+TEST_CASE("recordActivity records it with the stored license's token, off the message thread")
+{
+    controller_fixture fx;
+    const auto tok = fx.token(default_claims());
+    fx.seedStored(tok);
+    ActivationController controller(fx.config, fx.makeLicensing());
+    controller.start();
+    REQUIRE(pumpUntil([&] { return controller.screen() == Screen::Details; }));
+    REQUIRE(fx.transport->requests.empty());
+
+    fx.transport->responses.push_back(moonbase::http_response{ 200, {}, R"({"recorded":1,"skipped":[]})" });
+    bool done = false, recorded = false;
+    juce::String message = "unset";
+    controller.recordActivity("exported_mix", { { "format", "wav" } }, {},
+                              [&](bool ok, const juce::String& why) { done = true; recorded = ok; message = why; });
+    CHECK_FALSE(done); // answered later, on the message thread
+
+    REQUIRE(pumpUntil([&] { return done; }));
+    CHECK(recorded);
+    CHECK(message.isEmpty());
+    REQUIRE(fx.transport->requests.size() == 1);
+    const auto& request = fx.transport->requests.front();
+    CHECK(request.url == "https://demo.moonbase.sh/api/customer/activities");
+    CHECK(request.headers.at("Authorization") == "LicenseToken " + tok);
+    CHECK(request.headers.at("User-Agent").find("moonbase-juce/") != std::string::npos);
+    CHECK(nlohmann::json::parse(request.body).at("activities") == nlohmann::json::array({ {
+        { "name", "exported_mix" }, { "productId", "demo-app" }, { "properties", { { "format", "wav" } } },
+    } }));
+    CHECK(controller.screen() == Screen::Details); // nothing moved
+}
+
+TEST_CASE("recordActivity reports an activity Moonbase skipped")
+{
+    controller_fixture fx;
+    fx.seedStored(fx.token(default_claims()));
+    ActivationController controller(fx.config, fx.makeLicensing());
+    controller.start();
+    REQUIRE(pumpUntil([&] { return controller.screen() == Screen::Details; }));
+
+    fx.transport->responses.push_back(
+        moonbase::http_response{ 200, {}, R"({"recorded":0,"skipped":[{"index":0,"reason":"ProductNotFound"}]})" });
+    bool done = false, recorded = true;
+    juce::String message;
+    moonbase::record_activity_options options;
+    options.product_id = "gone";
+    controller.recordActivity("opened_preset", nlohmann::json::object(), options,
+                              [&](bool ok, const juce::String& why) { done = true; recorded = ok; message = why; });
+
+    REQUIRE(pumpUntil([&] { return done; }));
+    CHECK_FALSE(recorded);
+    CHECK(message.contains("skipped"));
+}
+
+TEST_CASE("a refused activity is reported and changes nothing about the license")
+{
+    controller_fixture fx;
+    juce::StringArray diags;
+    fx.config.onDiagnostic = [&](const juce::String& m) { diags.add(m); };
+    const auto tok = fx.token(default_claims());
+    fx.seedStored(tok);
+    ActivationController controller(fx.config, fx.makeLicensing());
+    controller.start();
+    REQUIRE(pumpUntil([&] { return controller.screen() == Screen::Details; }));
+
+    fx.transport->responses.push_back(moonbase::http_response{
+        400, {}, R"({"title":"Invalid activity","detail":"'#nope' is not a valid activity name","status":400})" });
+    bool done = false, recorded = true;
+    juce::String message;
+    controller.recordActivity("#nope", nlohmann::json::object(), {},
+                              [&](bool ok, const juce::String& why) { done = true; recorded = ok; message = why; });
+
+    REQUIRE(pumpUntil([&] { return done; }));
+    CHECK_FALSE(recorded);
+    CHECK(message.contains("is not a valid activity name"));
+    CHECK(diags.joinIntoString("\n").contains("recordActivity '#nope' not recorded"));
+    CHECK(controller.screen() == Screen::Details);
+    CHECK(controller.licensedFlag().load());
+    const auto stored = fx.store->load_local_license();
+    REQUIRE(stored.has_value());
+    CHECK(stored->token == tok);
+}
+
+TEST_CASE("recordActivity without a license says so, and asks nothing")
+{
+    controller_fixture fx;
+    ActivationController controller(fx.config, fx.makeLicensing());
+    controller.start();
+    REQUIRE(pumpUntil([&] { return controller.screen() == Screen::Welcome; }));
+
+    bool done = false, recorded = true;
+    juce::String message;
+    controller.recordActivity("opened_app", nlohmann::json::object(), {},
+                              [&](bool ok, const juce::String& why) { done = true; recorded = ok; message = why; });
+
+    REQUIRE(pumpUntil([&] { return done; }));
+    CHECK_FALSE(recorded);
+    CHECK(message.contains("no stored license"));
+    CHECK(fx.transport->requests.empty());
+    CHECK(controller.screen() == Screen::Welcome);
+}
+
+TEST_CASE("recordActivity sends one activity at a time")
+{
+    controller_fixture fx;
+    fx.seedStored(fx.token(default_claims()));
+    auto gated = std::make_shared<gated_transport>();
+    auto licensing = std::make_shared<moonbase::licensing>(
+        fx.config.toLicensingOptions(), fx.store, fx.fingerprint, gated);
+    ActivationController controller(fx.config, licensing, "dev", [gated] { gated->release(); });
+    controller.start();
+    REQUIRE(pumpUntil([&] { return controller.screen() == Screen::Details; }));
+
+    {
+        std::lock_guard<std::mutex> lock(gated->mutex);
+        gated->responses.push_back(moonbase::http_response{ 200, {}, R"({"recorded":1,"skipped":[]})" });
+        gated->responses.push_back(moonbase::http_response{ 200, {}, R"({"recorded":1,"skipped":[]})" });
+    }
+    std::vector<bool> outcomes;
+    controller.recordActivity("opened_app", nlohmann::json::object(), {},
+                              [&](bool ok, const juce::String&) { outcomes.push_back(ok); });
+    controller.recordActivity("exported_mix", nlohmann::json::object(), {},
+                              [&](bool ok, const juce::String&) { outcomes.push_back(ok); });
+
+    REQUIRE(pumpUntil([&] { return gated->entered.load(); }));
+    pumpFor(200);
+    CHECK(gated->requests.load() == 1); // the second waits its turn
+
+    gated->release();
+    REQUIRE(pumpUntil([&] { return outcomes.size() == 2; }));
+    CHECK(outcomes == std::vector<bool>{ true, true });
+    CHECK(gated->requests.load() == 2);
+}
+
+TEST_CASE("a host may destroy the controller from recordActivity's callback")
+{
+    controller_fixture fx;
+    fx.seedStored(fx.token(default_claims()));
+    auto controller = std::make_unique<ActivationController>(fx.config, fx.makeLicensing());
+    controller->start();
+    REQUIRE(pumpUntil([&] { return controller->screen() == Screen::Details; }));
+
+    fx.transport->responses.push_back(moonbase::http_response{ 200, {}, R"({"recorded":1,"skipped":[]})" });
+    fx.transport->responses.push_back(moonbase::http_response{ 200, {}, R"({"recorded":1,"skipped":[]})" });
+    bool done = false, secondAnswered = false;
+    controller->recordActivity("opened_app", nlohmann::json::object(), {},
+                               [&](bool, const juce::String&) { controller.reset(); done = true; });
+    controller->recordActivity("exported_mix", nlohmann::json::object(), {},
+                               [&](bool, const juce::String&) { secondAnswered = true; });
+
+    REQUIRE(pumpUntil([&] { return done; }));
+    pumpFor(300);
+    CHECK(controller == nullptr);
+    CHECK_FALSE(secondAnswered); // never called once the controller is gone
+}
+
+TEST_CASE("a slow activity holds up neither add-ons nor a license check")
+{
+    controller_fixture fx;
+    fx.seedStored(fx.token(default_claims()));
+    auto gated = std::make_shared<gated_transport>();
+    auto licensing = std::make_shared<moonbase::licensing>(
+        fx.config.toLicensingOptions(), fx.store, fx.fingerprint, gated);
+    ActivationController controller(fx.config, licensing, "dev", [gated] { gated->release(); });
+    controller.start();
+    REQUIRE(pumpUntil([&] { return controller.screen() == Screen::Details; }));
+
+    bool recorded = false, loaded = false, refreshed = false;
+    controller.recordActivity("opened_app", nlohmann::json::object(), {},
+                              [&](bool, const juce::String&) { recorded = true; });
+    // Sent before the refresh takes the store's lock, which the activity reads under.
+    REQUIRE(pumpUntil([&] { return gated->requests.load() == 1; }));
+    controller.loadAddOns([&](bool) { loaded = true; });
+    controller.refreshLicense(true, [&](bool) { refreshed = true; });
+
+    // All three are asked at once: the activity has a thread of its own.
+    CHECK(pumpUntil([&] { return gated->requests.load() == 3; }));
+
+    gated->release(); // with nothing queued, each fails as if offline
+    REQUIRE(pumpUntil([&] { return recorded && loaded && refreshed; }));
+}
+
+TEST_CASE("a host may destroy a misconfigured controller from recordActivity's callback")
+{
+    ActivationConfig config;
+    config.endpoint = "https://demo.moonbase.sh";
+    config.productId = "demo-app";
+    // publicKey deliberately left empty.
+    config.licenseFile = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                             .getChildFile("moonbase-juce-tests")
+                             .getChildFile(juce::Uuid().toString() + ".mb");
+    auto controller = std::make_unique<ActivationController>(config);
+    controller->start();
+    REQUIRE(controller->screen() == Screen::Error);
+
+    bool answered = false;
+    juce::String seen;
+    controller->recordActivity("opened_app", nlohmann::json::object(), {},
+                               [&](bool recorded, const juce::String& why)
+                               {
+                                   controller.reset();
+                                   answered = ! recorded;
+                                   seen = why; // still readable once the controller is gone
+                               });
+    CHECK(answered);
+    CHECK(controller == nullptr);
+    CHECK(seen.containsIgnoreCase("public key"));
+    config.licenseFile.deleteFile();
+}
+
+//==============================================================================
 int main(int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui; // gives this thread a MessageManager
