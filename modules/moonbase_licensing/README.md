@@ -192,6 +192,12 @@ out, say) locks too, but stays stored, and the modal offers the upgrade.
   customer doesn't activate again. See
   [`docs/license-migration.md`](../../docs/license-migration.md), and
   [below](#moving-from-moonbase_juceclient) for Moonbase's earlier JUCE module.
+- **Licenses the plugin can't verify.** With a key set that leaves out the RSA key, an
+  RSA-signed license already on the computer, or one Moonbase Hub saved, is sent to
+  Moonbase at `start()` and when the license file changes, and swapped for one signed with
+  a key the plugin holds. Until Moonbase can be reached, the plugin locks as `Unverified`
+  and keeps the license for the next launch. See
+  [Licenses the app can't verify](../../docs/core-sdk.md#licenses-the-app-cant-verify).
 - **Persistence** — the validated license is stored at
   `userApplicationDataDirectory/<manufacturer>/<product>/license.mb` by default
   (override with `config.licenseFile`).

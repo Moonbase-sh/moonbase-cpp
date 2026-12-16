@@ -71,7 +71,10 @@ moonbase::licensing licensing(options);
 auto request = licensing.request_activation();   // send the user to request.browser_url
 ```
 
-Then poll, validate and persist: [core SDK guide](docs/core-sdk.md).
+Then poll, validate and persist: [core SDK guide](docs/core-sdk.md). An app whose key set
+leaves out the RSA key, so that it refuses RSA-signed licenses, swaps an RSA-signed
+license already on the device, or one Moonbase Hub saved, with Moonbase for one it can
+check: see [Licenses the app can't verify](docs/core-sdk.md#licenses-the-app-cant-verify).
 
 ### JUCE module
 

@@ -125,6 +125,14 @@ in your Moonbase account (your account also serves it at
 PEM, still works in place of it or beside it. See
 [Key set or public key](core-sdk.md#key-set-or-public-key) for what the key set adds.
 
+A key set that leaves out the RSA key makes the plugin refuse RSA-signed licenses, so it
+can't check an RSA-signed license already on the computer, or one Moonbase Hub saved. The
+controller sends such a license to Moonbase at `start()`, and when another process saves
+one while the plugin runs, and uses the license Moonbase swaps it for, signed with a key
+the plugin holds. Until Moonbase can be reached, it locks as `Unverified` and keeps the
+license for the next launch to try again. See
+[Licenses the app can't verify](core-sdk.md#licenses-the-app-cant-verify).
+
 Embed in a plugin editor:
 
 ```cpp
@@ -327,7 +335,9 @@ every 2 seconds (a look at the license file and the clock, no network):
   elsewhere updates the license in place without moving the screen; a different
   activation replaces it, and anything still in flight for the old one is dropped. A
   stored license nobody has verified within `onlineGracePeriod` is not picked up until
-  an instance re-validates it.
+  an instance re-validates it. One signed with a key the plugin doesn't hold, such as
+  a license Moonbase Hub saved, is swapped with Moonbase once, then picked up the same way;
+  one that names the license and activation the instance holds already is left as it is.
 
 Sandboxed formats (AUv3, Mac App Store builds) each keep the license in their own
 container, so they don't share an activation with the other formats.
@@ -352,7 +362,8 @@ you add hidden with `addChildComponent` shows when it is needed.
   `controller.lockReason()`: `Deactivated` (here or in another instance), `Expired` (a
   subscription or offline license reached its end date), `Invalid` (Moonbase no longer
   accepts it: revoked, or bound to another device) or `Unverified` (not
-  checked online within `onlineGracePeriod`). A trial that ends gets the **Trial
+  checked online within `onlineGracePeriod`, or signed with a key the plugin doesn't hold
+  while Moonbase can't be reached to swap it). A trial that ends gets the **Trial
   expired** screen instead, and a license that doesn't cover this version of the app
   the **Upgrade needed** screen (`NotCovered`). The copy is in `config.strings` (`deactivatedTitle`,
   `licenseExpiredBody`, and so on), and `lockReason()` goes back to `None` once a

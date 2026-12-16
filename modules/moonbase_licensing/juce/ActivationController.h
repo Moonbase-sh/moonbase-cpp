@@ -560,6 +560,8 @@ private:
     void onLicenseFileRemoved();
     void adoptStoredLicense(moonbase::license stored);
     void adoptNotCovered(NotCoveredInfo info); // a stored license that doesn't cover this version: locks
+    // Swaps a changed license file the app's keys can't check, on a worker.
+    void swapChangedFile(moonbase::license onDisk);
     // True when `copy` is an older copy of the activation held (licensed or not covered).
     [[nodiscard]] bool isOlderThanHeld(const moonbase::license& copy) const;
     void stopLicenseWatch();
@@ -584,6 +586,20 @@ private:
     // migrationSettler()), when it deletes it.
     static bool deleteRevoked(moonbase::licensing& licensing, const moonbase::license& refused,
                               const std::function<bool()>& settleMigration);
+    // The swapped license, or one that doesn't cover this version, or why it locks.
+    struct SwapOutcome
+    {
+        std::optional<moonbase::license> license;
+        std::optional<NotCoveredInfo> notCovered;
+        LockReason reason = LockReason::None;
+        juce::String diag;
+    };
+    // Swaps a license the app's keys can't check with Moonbase, once. The answer
+    // is stored only while the file still holds the original. Never on the
+    // message thread.
+    static SwapOutcome swapUnverifiable(moonbase::licensing& licensing, const moonbase::license& stored,
+                                        const std::function<bool()>& stillCurrent,
+                                        const std::function<bool()>& settleMigration);
     void deleteStoredLicense(); // best-effort delete of the local license file
     void settleLicenseMigration(); // never migrate the earlier system's license from here on
     // settleLicenseMigration() for any thread, for a removal off the message
@@ -634,6 +650,7 @@ private:
     CallbackTimer licenseWatch_;
     std::optional<std::filesystem::path> watchedFile_; // empty when the store is not a file
     std::optional<FileStamp> watchedStamp_;            // last look; taken first in start()
+    bool fileSwapInFlight_ = false; // swapChangedFile() is waiting on Moonbase
     int refreshesInFlight_ = 0; // refreshLicense() calls whose answer hasn't landed yet
     // When the watch last asked the server about a license past its grace
     // period. Spaced by onlineCheckInterval, so a skewed clock can't turn the

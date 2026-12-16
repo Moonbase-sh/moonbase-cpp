@@ -227,6 +227,8 @@ public:
     // avoid any network I/O, pass online=false to use local-only validation.
     //
     // Offline-activated tokens are validated locally regardless of this flag.
+    // With online=true, a license the app's keys can't check is swapped with
+    // Moonbase.
     bool tryLoadStoredLicense(bool online = true)
     {
         ++validationGeneration_;
@@ -281,14 +283,16 @@ public:
     enum class AsyncValidationOutcome
     {
         NoStoredLicense,    // No license persisted on disk.
-        LocalInvalid,       // Stored license failed local validation (signature/device/exp).
+        LocalInvalid,       // Stored license failed local validation (device/exp, malformed).
+                            // One the app's keys can't check goes to Moonbase instead.
         OfflineToken,       // Token is offline-activated; no online check performed.
         Refreshed,          // Online check returned a valid license (either freshly refreshed
                             // by the API or, within the grace period, the cached local copy).
         LockedInvalid,      // Server explicitly rejected the token as invalid. A revoked
                             // license is also deleted from the store.
         LockedExpired,      // Server explicitly rejected the token as expired.
-        Unreachable,        // Past grace period; transport failed. Bridge is now locked.
+        Unreachable,        // Transport failed past the grace period, or during a swap.
+                            // Bridge is now locked; the license stays stored.
     };
 
     struct AsyncValidationResult
@@ -373,11 +377,12 @@ public:
             };
 
         // Step 1: synchronous local load + validate (CPU only, no JUCE state).
-        std::optional<moonbase::license> local;
+        std::optional<moonbase::license> fromStore;
+        std::optional<moonbase::license> local; // empty when the app's keys can't check it
         try
         {
-            auto stored = licensing_->store().load_local_license();
-            if (!stored)
+            fromStore = licensing_->store().load_local_license();
+            if (!fromStore)
             {
                 deliver({AsyncValidationOutcome::NoStoredLicense, std::nullopt},
                         std::move(onComplete));
@@ -386,8 +391,15 @@ public:
             // Whether an online license covers this app version is Moonbase's
             // call in step 2: it knows of an upgrade bought since the token was
             // issued. Only an offline license is judged here.
-            local = licensing_->validator().validate_token_ignoring_release_access(stored->token);
-            if (local->method == moonbase::activation_method::offline)
+            try
+            {
+                local = licensing_->validator().validate_token_ignoring_release_access(fromStore->token);
+            }
+            catch (const moonbase::license_signature_error&)
+            {
+                // No optimistic unlock: step 2 has Moonbase swap it.
+            }
+            if (local && local->method == moonbase::activation_method::offline)
                 licensing_->validator().ensure_covers_application_version(*local);
         }
         catch (const std::exception&)
@@ -397,7 +409,7 @@ public:
             return;
         }
 
-        if (local->method == moonbase::activation_method::offline)
+        if (local && local->method == moonbase::activation_method::offline)
         {
             deliver({AsyncValidationOutcome::OfflineToken, local},
                     std::move(onComplete));
@@ -408,10 +420,11 @@ public:
         // thread (no callback yet). The final state may override this once
         // the online check resolves. Not for a version the license doesn't
         // cover on this computer: that waits for Moonbase's answer.
-        bool coveredHere = true;
+        bool coveredHere = local.has_value();
         try
         {
-            licensing_->validator().ensure_covers_application_version(*local);
+            if (local)
+                licensing_->validator().ensure_covers_application_version(*local);
         }
         catch (const moonbase::release_not_covered_error&)
         {
@@ -422,8 +435,8 @@ public:
 
         // Step 2: online check on a background thread.
         auto licensingHandle = licensing_;
-        const auto token = local->token;
-        const auto stored = *local;
+        const auto token = fromStore->token;
+        const auto stored = local ? *local : *fromStore; // what deleteRevoked matches the file against
         auto cb = std::move(onComplete);
 
         juce::Thread::launch(
@@ -467,7 +480,7 @@ public:
                 catch (const std::exception&)
                 {
                     // validate_token_online only throws non-license exceptions
-                    // when grace has elapsed.
+                    // when grace has elapsed, or a swap couldn't reach Moonbase.
                     result = {AsyncValidationOutcome::Unreachable, std::nullopt};
                 }
 
@@ -1020,15 +1033,28 @@ private:
     // refused copy, or an older one: activating this computer again keeps its
     // activation id, so the file may hold that newer activation instead, and
     // validation times are whole seconds, so one from the same second may be it.
+    // A token the app's keys can't check only matches itself: its validation
+    // time is unchecked.
     // Waits for the store's lock, which another process can hold for a request.
     static void deleteRevoked(moonbase::licensing& licensing, const moonbase::license& refused)
     {
+        bool checked = true;
+        try
+        {
+            (void) licensing.validator().validate_token_ignoring_release_access(refused.token);
+        }
+        catch (const moonbase::license_signature_error&)
+        {
+            checked = false;
+        }
+        catch (const std::exception&) {} // e.g. expired, but checkable
+
         try
         {
             auto guard = licensing.store().lock_for_update();
             auto stored = licensing.store().load_local_license();
             if (stored && stored->id == refused.id && stored->activation_id == refused.activation_id
-                && (stored->token == refused.token || stored->validated_at < refused.validated_at))
+                && (stored->token == refused.token || (checked && stored->validated_at < refused.validated_at)))
                 licensing.store().delete_local_license();
         }
         catch (const moonbase::storage_error&) {}

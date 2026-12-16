@@ -230,9 +230,10 @@ enforces the token's own expiry), and a refusal without a revoked code can be
 about the request rather than the license.
 
 Offline-activated tokens (`activation_method::offline`) are validated locally
-even when calling `validate_token_online` — the SDK never contacts the API for
-them. Use `validate_token_local` directly when you want the local-only check
-explicitly.
+even when calling `validate_token_online`: the SDK never contacts the API for
+them, unless the app's keys can't check their signature (see
+[Licenses the app can't verify](#licenses-the-app-cant-verify)). Use
+`validate_token_local` directly when you want the local-only check explicitly.
 
 ## Key set or public key
 
@@ -261,6 +262,29 @@ header is left out. Keys of a kind this version doesn't know are
 ignored; a key set with no key it can use throws `configuration_error`, as does one that
 isn't JSON. [`tests/vectors/signature-vectors.json`](../tests/vectors/signature-vectors.json)
 holds every Moonbase SDK to the same rules.
+
+### Licenses the app can't verify
+
+A key set that leaves out your account's RSA key makes the app refuse RSA-signed
+licenses, forged ones included. Such an app can't check an RSA-signed license already on
+the device, or one Moonbase Hub saved (the Hub saves RSA-signed licenses), but Moonbase
+can. `validate_token_online` sends a license whose signature the app's keys can't check to
+Moonbase once. Moonbase checks it against every key your account has had and answers with
+a license signed with a key the app holds, which is checked like any other answer
+(signature, device, expiry, `application_version`) and stored, so the customer doesn't
+activate again. The same goes for a license signed with a key your account has since
+replaced.
+
+Nothing in such a license is trusted until Moonbase answers. It is sent whatever it says
+about itself, offline and recently validated ones included, and there is no grace period:
+when Moonbase can't be reached, `validate_token_online` throws the transport's error, so
+keep the stored license for the next try. An answer the app still can't check, because
+your account has no key the app holds to sign with, throws `license_signature_error` after
+that one request. Only a license for this product (its `aud`) and account (its `iss`, when
+`account_id` is set) is sent: a malformed token, an unsupported algorithm, or a license for
+another product or account is refused on the device. `validate_token_local` and
+`read_offline_license` never contact Moonbase, and throw `license_signature_error` for such
+a license.
 
 ## Starting a trial
 
@@ -641,6 +665,7 @@ trying again can help:
 | `api_error` | No definitive answer. The API was unreachable (`status_code()` is 0), rate limited (429), failing (5xx, including the gateway's own 502 and 504), or something other than the API answered, such as a captive portal | Retry later; `retry_after()` says when, if the server did |
 | `license_invalid_error` | The API refused the license for good: a bad signature or product, or a revoked license or activation | Lock, and offer to activate again. Keep the stored license unless it is a `license_revoked_error` |
 | `license_revoked_error` | The license, or this device's activation of it, was revoked. A `license_invalid_error`, whose `type()` is still `error_type::license_invalid`; `activation_revoked()` says which | Lock, delete the stored license, and offer to activate again |
+| `license_signature_error` | The app's keys can't check the license's signature. A `license_invalid_error`, whose `type()` is still `error_type::license_invalid`. From `validate_token_online`, Moonbase's answer couldn't be checked either ([Licenses the app can't verify](#licenses-the-app-cant-verify)) | Lock, and keep the stored license |
 | `release_not_covered_error` | The license is valid, but doesn't cover `application_version`. A `license_invalid_error` | Lock, keep the license, and [offer the upgrade](#licenses-that-cover-some-versions) |
 | `license_expired_error` | The license has expired: a trial ended, or a subscription lapsed | Lock, and offer to buy |
 | `trial_expired_error` | `request_trial` found this device's trial has ended. A `license_expired_error`; `trial()` has the ended trial | Say when it ended, and offer to buy |

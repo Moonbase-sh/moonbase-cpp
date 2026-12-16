@@ -255,11 +255,21 @@ public:
     // Moonbase refused, the fresh copy it sent along is persisted first (subject
     // to should_persist), as a refreshed license is: it still covers the
     // versions it did.
+    //
+    // A token the app's keys can't check (license_signature_error) goes to
+    // Moonbase once to be swapped, with no throttle or grace period: nothing in
+    // it is trusted. A network failure is thrown, as is an answer the keys
+    // can't check either.
     [[nodiscard]] license validate_token_online(
         std::string_view token,
         std::function<bool()> should_persist = {}) const
     {
-        auto local = validator_->validate_token_ignoring_release_access(token);
+        license local;
+        try {
+            local = validator_->validate_token_ignoring_release_access(token);
+        } catch (const license_signature_error&) {
+            return swap_unverifiable(token, should_persist);
+        }
 
         if (local.method == activation_method::offline) {
             validator_->ensure_covers_application_version(local);
@@ -311,24 +321,14 @@ public:
         }
 
         try {
-            auto refreshed = client_->validate_token_online(token);
             // Persist so sibling processes/instances see the fresh
-            // validated_at and hit the throttle on their next call. Storage
-            // failures are best-effort — we already have a valid license to
-            // return.
-            if (!should_persist || should_persist()) {
-                try {
-                    store_->store_local_license(refreshed);
-                } catch (const storage_error&) {
-                }
-            }
+            // validated_at and hit the throttle on their next call.
+            auto refreshed = client_->validate_token_online(token);
+            store_answer(refreshed, should_persist);
             return refreshed;
         } catch (const release_not_covered_error& ex) {
-            if (ex.license() && (!should_persist || should_persist())) {
-                try {
-                    store_->store_local_license(*ex.license());
-                } catch (const storage_error&) {
-                }
+            if (ex.license()) {
+                store_answer(*ex.license(), should_persist);
             }
             throw;
         } catch (const license_invalid_error&) {
@@ -590,13 +590,38 @@ private:
         auto cross_process_guard = store_->lock_for_update();
 
         auto value = call();
-        if (!should_persist || should_persist()) {
-            try {
-                store_->store_local_license(value);
-            } catch (const storage_error&) {
-            }
-        }
+        store_answer(value, should_persist);
         return value;
+    }
+
+    // Best-effort, with the store's lock held: the license is good either way.
+    void store_answer(const license& value, const std::function<bool()>& should_persist) const
+    {
+        if (should_persist && !should_persist()) {
+            return;
+        }
+        try {
+            store_->store_local_license(value);
+        } catch (const storage_error&) {
+        }
+    }
+
+    // One request, under the same locks as validate_token_online.
+    license swap_unverifiable(std::string_view token, const std::function<bool()>& should_persist) const
+    {
+        std::lock_guard<std::mutex> in_process_guard(validate_mutex_);
+        auto cross_process_guard = store_->lock_for_update();
+
+        try {
+            auto answer = client_->validate_token_online(token);
+            store_answer(answer, should_persist);
+            return answer;
+        } catch (const release_not_covered_error& ex) {
+            if (ex.license()) {
+                store_answer(*ex.license(), should_persist);
+            }
+            throw;
+        }
     }
 
     static licensing_options normalize_and_validate(licensing_options options)

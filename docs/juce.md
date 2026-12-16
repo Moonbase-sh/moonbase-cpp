@@ -96,8 +96,15 @@ When Moonbase revoked the license, or this computer's activation of it
 (`license_revoked_error`), the bridge also deletes it from the store, so a later
 call made offline can't fall back on it within the grace period.
 Offline-activated tokens (`activation_method::offline`) are validated locally
-even when calling `tryLoadStoredLicense()` — the bridge never contacts the API
-for them.
+even when calling `tryLoadStoredLicense()`: the bridge never contacts the API
+for them. The exception is a stored license signed with a key the app doesn't
+hold, such as an RSA-signed one in an app whose key set leaves out the RSA key,
+or one Moonbase Hub saved. Nothing in it is trusted, so it goes to Moonbase
+whatever it says about itself, and the license Moonbase swaps it for is the one
+unlocked and stored (see
+[Licenses the app can't verify](core-sdk.md#licenses-the-app-cant-verify)).
+`tryLoadStoredLicenseAsync` doesn't unlock on it before that answer, and reports
+`Unreachable` when Moonbase can't be reached, keeping the license stored.
 
 The call is synchronous. Inside the throttle window it's a single timestamp
 comparison and returns immediately, but the first call past the window blocks
