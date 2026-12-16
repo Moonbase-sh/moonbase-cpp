@@ -548,7 +548,7 @@ private:
                 std::string("License token signature is malformed: ") + ex.what());
         }
         if (!keys_.verifies(algorithm, kid, signing_input, signature)) {
-            throw license_invalid_error("License token signature is not valid");
+            throw_unverified_signature(parts[1]);
         }
         const auto payload = detail::decode_jwt_json(parts[1], "payload");
 
@@ -556,12 +556,8 @@ private:
             throw license_invalid_error("License token audience does not match the configured product");
         }
 
-        if (options_.account_id) {
-            if (!payload.contains("iss") ||
-                !payload.at("iss").is_string() ||
-                payload.at("iss").get<std::string>() != *options_.account_id) {
-                throw license_invalid_error("License token issuer does not match the configured account");
-            }
+        if (!has_configured_issuer(payload)) {
+            throw license_invalid_error("License token issuer does not match the configured account");
         }
 
         license result;
@@ -637,6 +633,31 @@ private:
         }
 
         return result;
+    }
+
+    [[nodiscard]] bool has_configured_issuer(const nlohmann::json& payload) const
+    {
+        return !options_.account_id
+            || (payload.contains("iss") && payload.at("iss").is_string()
+                && payload.at("iss").get_ref<const std::string&>() == *options_.account_id);
+    }
+
+    // Only a token for this product and account is worth sending to Moonbase.
+    // Its claims are read only to refuse it.
+    [[noreturn]] void throw_unverified_signature(const std::string& encoded_payload) const
+    {
+        const std::string message = "License token signature is not valid";
+        nlohmann::json payload;
+        try {
+            payload = detail::decode_jwt_json(encoded_payload, "payload");
+        } catch (const license_invalid_error&) {
+            throw license_invalid_error(message);
+        }
+        if (!payload.is_object() || !detail::has_audience(payload, options_.product_id)
+            || !has_configured_issuer(payload)) {
+            throw license_invalid_error(message);
+        }
+        throw license_signature_error(message);
     }
 
     licensing_options options_;

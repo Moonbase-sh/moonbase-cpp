@@ -687,3 +687,193 @@ TEST_CASE("x-mb-signing-keys tells Moonbase which keys the app can verify")
         }
     }
 }
+
+//==============================================================================
+// A license signed with a key the app doesn't hold, swapped with Moonbase.
+//==============================================================================
+
+namespace {
+
+struct app_without_the_signing_key {
+    tests::generated_key held = tests::generate_key();    // the one key in the app's set
+    tests::generated_key outside = tests::generate_key(); // signed the license on the device
+    std::shared_ptr<tests::recording_transport> transport = std::make_shared<tests::recording_transport>();
+    std::shared_ptr<memory_license_store> store = std::make_shared<memory_license_store>();
+    licensing instance;
+
+    app_without_the_signing_key()
+        : instance(options(), store, std::make_shared<static_device_id_resolver>("device-name", "device-id"), transport)
+    {
+    }
+
+    licensing_options options() const
+    {
+        auto result = options_with("", key_set_of({tests::rsa_public_jwk(held.key.get(), "held-key")}).dump());
+        result.account_id = "tenant-1";
+        return result;
+    }
+
+    // As Moonbase signed licenses before the app left the key out: RS256, naming no key.
+    std::string stored(nlohmann::json claims = tests::default_claims()) const
+    {
+        return tests::make_token(outside.key.get(), std::move(claims));
+    }
+
+    // Moonbase's answer, signed with the key the app holds.
+    std::string answer(nlohmann::json claims = tests::default_claims()) const
+    {
+        claims["validated"] = tests::now_seconds();
+        return tests::make_token(held.key.get(), std::move(claims), rs256_header("held-key"));
+    }
+};
+
+} // namespace
+
+TEST_CASE("only a signature the keys can't check, on a license for this product and account, is worth asking about")
+{
+    app_without_the_signing_key app;
+    const auto& validator = app.instance.validator();
+
+    CHECK_THROWS_AS((void)validator.validate_token(app.stored()), license_signature_error);
+    // The message every SDK and the signature vectors use.
+    CHECK_THROWS_WITH((void)validator.validate_token(app.stored()), "License token signature is not valid");
+    CHECK(validator.validate_token(app.answer()).id == "license-123");
+
+    // Refused here, as any invalid license: nothing Moonbase could make good.
+    const auto refused_here = [&](const std::string& token) {
+        try {
+            (void)validator.validate_token(token);
+        } catch (const license_signature_error&) {
+            return false;
+        } catch (const license_invalid_error&) {
+            return true;
+        }
+        return false;
+    };
+    const auto header = tests::base64url_json(rs256_header(std::nullopt));
+    const auto not_json = detail::base64url_encode(reinterpret_cast<const unsigned char*>("not json"), 8);
+    const auto unsigned_input = header + "." + not_json;
+    const auto signature = tests::sign_rs256(app.outside.key.get(), unsigned_input);
+
+    CHECK(refused_here("not-a-token"));
+    CHECK(refused_here(tests::make_token(app.outside.key.get(), tests::default_claims(), {{"alg", "HS256"}, {"typ", "JWT"}})));
+    CHECK(refused_here(app.stored(tests::default_claims("device-id", "another-product"))));
+    CHECK(refused_here(app.stored(tests::default_claims("device-id", "demo-app", "another-account"))));
+    CHECK(refused_here(unsigned_input + "." + detail::base64url_encode(signature.data(), signature.size())));
+}
+
+TEST_CASE("a license signed with a key the app doesn't hold is swapped with Moonbase, however recently it says it was checked")
+{
+    app_without_the_signing_key app;
+    const auto stored = app.stored(); // validated 30 seconds ago, by its own word
+    const auto answer = app.answer();
+    app.transport->responses.push_back(http_response{200, {}, answer});
+
+    const auto license = app.instance.validate_token_online(stored);
+
+    REQUIRE(app.transport->requests.size() == 1);
+    const auto& request = app.transport->requests.front();
+    CHECK(request.method == "POST");
+    CHECK(request.url.find("/api/client/licenses/demo-app/validate") != std::string::npos);
+    CHECK(request.body == stored);
+    CHECK(request.headers.at("x-mb-signing-keys") == "held-key");
+    CHECK(license.token == answer);
+    REQUIRE(app.store->load_local_license().has_value());
+    CHECK(app.store->load_local_license()->token == answer);
+}
+
+TEST_CASE("a license signed with a key the app doesn't hold is swapped when it claims to be offline too")
+{
+    app_without_the_signing_key app;
+    auto claims = tests::default_claims();
+    claims["method"] = "Offline";
+    const auto answer = app.answer(claims);
+    app.transport->responses.push_back(http_response{200, {}, answer});
+
+    const auto license = app.instance.validate_token_online(app.stored(claims));
+
+    CHECK(app.transport->requests.size() == 1);
+    CHECK(license.token == answer);
+    CHECK(license.method == activation_method::offline);
+}
+
+TEST_CASE("a license signed with a key the app doesn't hold is refused when Moonbase refuses it")
+{
+    app_without_the_signing_key app; // forged, or another account's
+    app.transport->responses.push_back(http_response{
+        400, {}, R"({"status":400,"title":"Invalid license","detail":"License is not valid","errorType":"LicenseInvalid"})"});
+
+    CHECK_THROWS_WITH_AS((void)app.instance.validate_token_online(app.stored()), "License is not valid",
+                         license_invalid_error);
+    CHECK(app.transport->requests.size() == 1);
+    CHECK_FALSE(app.store->load_local_license().has_value());
+}
+
+TEST_CASE("a license signed with a key the app doesn't hold is refused after one request when the answer still can't be checked")
+{
+    app_without_the_signing_key app; // the account has no key the app holds to sign with
+    app.transport->responses.push_back(http_response{200, {}, app.stored()});
+    app.transport->responses.push_back(http_response{200, {}, app.answer()}); // never asked for
+
+    CHECK_THROWS_AS((void)app.instance.validate_token_online(app.stored()), license_invalid_error);
+    CHECK(app.transport->requests.size() == 1);
+    CHECK_FALSE(app.store->load_local_license().has_value());
+}
+
+TEST_CASE("a license signed with a key the app doesn't hold lets a network failure through, with no grace period")
+{
+    app_without_the_signing_key app; // no answer queued: the transport fails, as offline
+
+    bool network_failure = false;
+    try {
+        (void)app.instance.validate_token_online(app.stored());
+    } catch (const moonbase_error&) {
+    } catch (const std::runtime_error&) {
+        network_failure = true;
+    }
+    CHECK(network_failure);
+    CHECK(app.transport->requests.size() == 1);
+}
+
+TEST_CASE("Moonbase's answer to a license signed with a key the app doesn't hold is stored as any answer is")
+{
+    SUBCASE("revoked")
+    {
+        app_without_the_signing_key app;
+        app.transport->responses.push_back(http_response{
+            400, {}, R"({"status":400,"title":"Invalid state","detail":"License has been revoked","errorType":"LicenseRevoked"})"});
+        CHECK_THROWS_AS((void)app.instance.validate_token_online(app.stored()), license_revoked_error);
+    }
+
+    SUBCASE("not stored when should_persist says not to")
+    {
+        app_without_the_signing_key app;
+        const auto answer = app.answer();
+        app.transport->responses.push_back(http_response{200, {}, answer});
+        CHECK(app.instance.validate_token_online(app.stored(), [] { return false; }).token == answer);
+        CHECK_FALSE(app.store->load_local_license().has_value());
+    }
+}
+
+TEST_CASE("a token the app refuses for anything but its signature is never sent to Moonbase")
+{
+    app_without_the_signing_key app;
+    // A signature of a length no base64url encoding has.
+    const auto stored = app.stored();
+    const auto signature_length = stored.size() - stored.rfind('.') - 1;
+    const auto bad_length = stored + std::string((5 - signature_length % 4) % 4, 'A');
+    REQUIRE((bad_length.size() - bad_length.rfind('.') - 1) % 4 == 1);
+
+    const std::vector<std::string> tokens{
+        "not-a-token",
+        bad_length,
+        tests::make_token(app.outside.key.get(), tests::default_claims(), {{"alg", "HS256"}, {"typ", "JWT"}}),
+        app.stored(tests::default_claims("device-id", "another-product")),
+        app.stored(tests::default_claims("device-id", "demo-app", "another-account")),
+    };
+    for (const auto& token : tokens) {
+        CAPTURE(token);
+        CHECK_THROWS_AS((void)app.instance.validate_token_online(token), license_invalid_error);
+    }
+    CHECK(app.transport->requests.empty());
+}

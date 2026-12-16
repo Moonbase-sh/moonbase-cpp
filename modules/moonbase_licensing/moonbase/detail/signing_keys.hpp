@@ -86,14 +86,15 @@ inline constexpr const composite_algorithm* composite_algorithms[] = {&mldsa65_e
 
 // Whether the token is a JWS in compact form with a signature: three base64url
 // segments, without padding. base64url_decode is lenient (it takes padding, the
-// standard alphabet and whitespace), so anything else is refused before decoding.
+// standard alphabet, whitespace and impossible lengths), so anything else is
+// refused before decoding.
 [[nodiscard]] inline bool is_compact_jws(std::string_view token)
 {
     std::size_t segments = 1;
     std::size_t length = 0;
     for (const char c : token) {
         if (c == '.') {
-            if (length == 0) {
+            if (length == 0 || length % 4 == 1) {
                 return false;
             }
             ++segments;
@@ -107,7 +108,7 @@ inline constexpr const composite_algorithm* composite_algorithms[] = {&mldsa65_e
         }
         ++length;
     }
-    return segments == 3 && length > 0;
+    return segments == 3 && length > 0 && length % 4 != 1;
 }
 
 // One key the token's signature can be checked against.

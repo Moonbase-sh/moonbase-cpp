@@ -13,7 +13,9 @@ leaves the second to you, deliberately.
   ML-DSA-65-ES384 or ML-DSA-44-ES256, and verified against the keys you embed: your
   public key, your key set, or both. The token's header only chooses among those
   keys, never adds one, and an ML-DSA-65-ES384 or ML-DSA-44-ES256 signature holds
-  only when both its post-quantum and its ECDSA half verify.
+  only when both its post-quantum and its ECDSA half verify. A token those keys can't
+  verify is never used as it is: `validate_token_online` can only exchange it with
+  Moonbase for one they can, which it checks like any other.
 - **A license is bound to your product.** The `aud` claim must contain your
   `product_id`, and if you set `account_id` the issuer must match too.
 - **A license is bound to one machine, and the binding is recomputed rather than

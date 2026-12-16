@@ -154,6 +154,17 @@ private:
     bool activation_revoked_;
 };
 
+// The app's keys can't check the signature of a token for this product and
+// account. licensing::validate_token_online asks Moonbase to swap it for one
+// they can. type() stays error_type::license_invalid.
+class license_signature_error : public license_invalid_error {
+public:
+    explicit license_signature_error(const std::string& message)
+        : license_invalid_error(message)
+    {
+    }
+};
+
 // The merchant has closed their Moonbase account (410 StoreClosed). Not a
 // license_invalid_error: it says nothing against the license, so treat it like
 // being offline. An activated device's validation gets a signed offline license

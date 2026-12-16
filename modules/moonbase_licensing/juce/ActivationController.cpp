@@ -781,6 +781,7 @@ void ActivationController::start()
                 // from an online token (refreshable within its grace period) and
                 // from an untrusted token (bad signature/device -> leave it).
                 std::optional<moonbase::license> peek;
+                bool unverifiable = false;
                 try
                 {
                     peek = licensing->validate_token_local_allow_expired(stored->token);
@@ -805,6 +806,11 @@ void ActivationController::start()
                                         "checked: ")
                         + ex.what();
                 }
+                catch (const moonbase::license_signature_error&)
+                {
+                    // Signed with a key the app doesn't hold: swapped below.
+                    unverifiable = true;
+                }
                 catch (const std::exception& ex)
                 {
                     // Tampered / unparseable -> locked, but left on disk.
@@ -812,7 +818,17 @@ void ActivationController::start()
                     reason = LockReason::Invalid;
                 }
 
-                if (peek && peek->method == moonbase::activation_method::offline)
+                if (unverifiable)
+                {
+                    // Only Moonbase's answer unlocks it, whatever it says about itself.
+                    auto swapped = swapUnverifiable(*licensing, *stored,
+                                                    [&] { return generations->load() == generation; }, settle);
+                    diag = swapped.diag;
+                    reason = swapped.reason;
+                    notCovered = std::move(swapped.notCovered);
+                    result = std::move(swapped.license);
+                }
+                else if (peek && peek->method == moonbase::activation_method::offline)
                 {
                     const bool expired = peek->expires_at
                         && *peek->expires_at < std::chrono::system_clock::now();
@@ -1887,6 +1903,78 @@ bool ActivationController::deleteRevoked(moonbase::licensing& licensing, const m
     return false;
 }
 
+ActivationController::SwapOutcome ActivationController::swapUnverifiable(
+    moonbase::licensing& licensing, const moonbase::license& stored,
+    const std::function<bool()>& stillCurrent, const std::function<bool()>& settleMigration)
+{
+    // Runs under the store's lock.
+    const auto storeStillHoldsIt = [&]
+    {
+        if (! stillCurrent())
+            return false;
+        try
+        {
+            const auto now = licensing.store().load_local_license();
+            return now.has_value() && now->token == stored.token;
+        }
+        catch (const std::exception&)
+        {
+            return false;
+        }
+    };
+
+    const juce::String what = "The stored license is signed with a key this app doesn't hold";
+    SwapOutcome outcome;
+    try
+    {
+        outcome.license = licensing.validate_token_online(stored.token, storeStillHoldsIt);
+        outcome.diag = what + ", so Moonbase swapped it for one this app can check.";
+    }
+    catch (const moonbase::release_not_covered_error& ex)
+    {
+        outcome.diag = what + ", and the one Moonbase swapped it for doesn't cover this version: " + describeError(ex);
+        if (ex.license())
+            outcome.notCovered = notCoveredFrom(ex, *ex.license());
+        else
+            outcome.reason = LockReason::Invalid;
+    }
+    catch (const moonbase::license_expired_error& ex)
+    {
+        outcome.diag = what + ", and Moonbase says it has expired: " + describeError(ex);
+        outcome.reason = LockReason::Expired;
+    }
+    catch (const moonbase::license_revoked_error& ex)
+    {
+        // Only this very copy: its validation time is unchecked.
+        auto refused = stored;
+        refused.validated_at = std::chrono::system_clock::time_point::min();
+        outcome.diag = what + ", and Moonbase says it was revoked: " + describeError(ex);
+        outcome.diag << (deleteRevoked(licensing, refused, settleMigration)
+                             ? " Removed it."
+                             : " The license file has changed since, so it stays.");
+        outcome.reason = LockReason::Invalid;
+    }
+    catch (const moonbase::license_invalid_error& ex)
+    {
+        // Refused, or the answer can't be checked either. Kept.
+        outcome.diag = what + ", and Moonbase refused it: " + describeError(ex);
+        outcome.reason = LockReason::Invalid;
+    }
+    catch (const moonbase::storage_error& ex)
+    {
+        // Our own file lock failed; nothing to tell the customer.
+        outcome.diag = what + ", and it couldn't be sent to Moonbase: " + describeError(ex);
+    }
+    catch (const std::exception& ex)
+    {
+        outcome.diag = what + ", and Moonbase couldn't be asked for one it can check, so it stays for the next "
+                              "launch to try again: "
+                     + describeError(ex);
+        outcome.reason = LockReason::Unverified;
+    }
+    return outcome;
+}
+
 //==============================================================================
 // License watch: local checks only (a stat of the license file, a read when it
 // changed, and a look at the clock), so no request goes out unless a license has
@@ -1897,7 +1985,9 @@ void ActivationController::watchLicense()
     if (screen_ == Screen::Loading)
         return;
 
-    checkLicenseFile();
+    // One swap per change.
+    if (! fileSwapInFlight_)
+        checkLicenseFile();
     checkLicenseDeadlines();
     checkPurchaseReturn();
     checkCountdowns();
@@ -2021,6 +2111,17 @@ void ActivationController::checkLicenseFile()
         notCovered = notCoveredFrom(ex, *ex.license());
         stored = notCovered->license;
     }
+    catch (const moonbase::license_signature_error&)
+    {
+        // Signed with a key the app doesn't hold: swap it. Not when it claims to
+        // be the license held here: that is another build sharing the file, and
+        // swapping would start a loop.
+        const auto* held = license_ ? &*license_ : notCovered_ ? &notCovered_->license : nullptr;
+        if (held == nullptr || held->id != onDisk->id || held->activation_id != onDisk->activation_id
+            || held->trial != onDisk->trial)
+            swapChangedFile(std::move(*onDisk));
+        return;
+    }
     catch (const std::exception&)
     {
         // Expired, bound to another device, or tampered with: nothing this
@@ -2039,6 +2140,44 @@ void ActivationController::checkLicenseFile()
         adoptNotCovered(std::move(*notCovered));
     else
         adoptStoredLicense(std::move(*stored));
+}
+
+void ActivationController::swapChangedFile(moonbase::license onDisk)
+{
+    // The generation is read, not bumped: a refresh meanwhile wins, and this
+    // answer is dropped.
+    fileSwapInFlight_ = true;
+    const auto generation = generation_.load();
+    juce::WeakReference<ActivationController> safe(this);
+
+    threadPool_.addJob([safe, generation, generations = generations_, licensing = licensing_,
+                        onDisk = std::move(onDisk), settle = migrationSettler()]
+    {
+        auto swapped = swapUnverifiable(*licensing, onDisk,
+                                        [&] { return generations->load() == generation; }, settle);
+
+        juce::MessageManager::callAsync([safe, generation, swapped = std::move(swapped)]() mutable
+        {
+            auto* self = safe.get();
+            if (self == nullptr)
+                return;
+            self->fileSwapInFlight_ = false;
+            if (generation != self->generation_.load())
+            {
+                // Reread the file next tick, still as one that existed.
+                if (self->watchedStamp_)
+                    self->watchedStamp_->modified = {};
+                return;
+            }
+
+            self->emitDiagnostic(swapped.diag);
+            if (swapped.license)
+                self->adoptStoredLicense(std::move(*swapped.license));
+            else if (swapped.notCovered)
+                self->adoptNotCovered(std::move(*swapped.notCovered));
+            // Otherwise keep what this instance holds.
+        });
+    });
 }
 
 void ActivationController::onLicenseFileRemoved()

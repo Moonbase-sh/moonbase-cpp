@@ -125,10 +125,11 @@ struct controller_fixture
     // Persist a token without validating it - used to plant a token the loader
     // will reject (e.g. issued for another device), which validate-then-store
     // can't do because validation throws first.
-    void seedRawToken(const std::string& tok)
+    void seedRawToken(const std::string& tok, std::chrono::system_clock::time_point validatedAt = {})
     {
         moonbase::license lic;
         lic.token = tok;
+        lic.validated_at = validatedAt;
         lic.id = "license-123";
         lic.activation_id = "activation-123";
         lic.licensed_product.id = config.productId.toStdString();
@@ -1530,6 +1531,188 @@ TEST_CASE("a license refused at launch without being revoked is kept for the nex
     CHECK(controller.screen() == Screen::Welcome);
     CHECK(controller.lockReason() == LockReason::Invalid);
     CHECK(fx.licenseFile.existsAsFile());
+}
+
+//==============================================================================
+// A stored license signed with a key the app doesn't hold, swapped with Moonbase.
+//==============================================================================
+namespace {
+
+// Signed with a key the app wasn't built with.
+std::string signedElsewhere(const nlohmann::json& claims)
+{
+    static const auto other = moonbase::tests::generate_key();
+    return moonbase::tests::make_token(other.key.get(), claims);
+}
+
+// Moonbase's answer, signed with the key the app holds.
+std::string swappedFor(controller_fixture& fx)
+{
+    auto claims = default_claims();
+    claims["validated"] = now_seconds();
+    return fx.token(claims);
+}
+
+bool askedToValidate(const moonbase::http_request& request)
+{
+    return request.method == "POST" && request.url.find("/api/client/licenses/demo-app/validate") != std::string::npos;
+}
+
+} // namespace
+
+TEST_CASE("a stored license signed with a key the app doesn't hold is swapped with Moonbase at launch")
+{
+    controller_fixture fx;
+    const auto stored = signedElsewhere(default_claims());
+    fx.seedRawToken(stored);
+    const auto answer = swappedFor(fx);
+    fx.transport->responses.push_back(moonbase::http_response{200, {}, answer});
+
+    ActivationController controller(fx.config, fx.makeLicensing());
+    controller.start();
+
+    REQUIRE(pumpUntil([&] { return settled(controller); }));
+    CHECK(controller.screen() == Screen::Details);
+    CHECK(controller.licensedFlag().load());
+    REQUIRE(fx.transport->requests.size() == 1);
+    CHECK(askedToValidate(fx.transport->requests.front()));
+    CHECK(fx.transport->requests.front().body == stored);
+    REQUIRE(controller.license().has_value());
+    CHECK(controller.license()->token == answer);
+    CHECK(fx.store->load_local_license()->token == answer);
+}
+
+TEST_CASE("a stored license signed with a key the app doesn't hold locks as Unverified while Moonbase can't be reached, and stays")
+{
+    controller_fixture fx;
+    const auto stored = signedElsewhere(default_claims()); // validated a moment ago, by its own word
+    fx.seedRawToken(stored);                               // and no answer queued: offline
+
+    ActivationController controller(fx.config, fx.makeLicensing());
+    controller.start();
+
+    REQUIRE(pumpUntil([&] { return settled(controller); }));
+    CHECK(controller.screen() == Screen::Welcome);
+    CHECK_FALSE(controller.licensedFlag().load());
+    CHECK(controller.lockReason() == LockReason::Unverified);
+    CHECK(fx.transport->requests.size() == 1);
+    // Kept for the next launch to ask again.
+    REQUIRE(fx.store->load_local_license().has_value());
+    CHECK(fx.store->load_local_license()->token == stored);
+}
+
+TEST_CASE("a stored license signed with a key the app doesn't hold locks on Moonbase's verdict")
+{
+    struct Verdict
+    {
+        const char* name;
+        moonbase::http_response response;
+        LockReason reason;
+        bool deleted;
+    };
+    const std::vector<Verdict> verdicts{
+        {"refused",
+         moonbase::http_response{400, {}, R"({"title":"Invalid license","detail":"License is not valid","status":400,"errorType":"LicenseInvalid"})"},
+         LockReason::Invalid, false},
+        {"revoked", licenseRevoked, LockReason::Invalid, true},
+        {"expired",
+         moonbase::http_response{400, {}, R"({"title":"Invalid state","detail":"License has expired","status":400,"errorType":"LicenseExpired"})"},
+         LockReason::Expired, false},
+    };
+
+    for (const auto& verdict : verdicts)
+    {
+        CAPTURE(verdict.name);
+        controller_fixture fx;
+        fx.seedRawToken(signedElsewhere(default_claims()));
+        fx.transport->responses.push_back(verdict.response);
+
+        ActivationController controller(fx.config, fx.makeLicensing());
+        controller.start();
+
+        REQUIRE(pumpUntil([&] { return settled(controller); }));
+        CHECK(controller.screen() == Screen::Welcome);
+        CHECK_FALSE(controller.license().has_value());
+        CHECK(controller.lockReason() == verdict.reason);
+        CHECK(fx.transport->requests.size() == 1);
+        // Only a revoked license goes, as for any license Moonbase revoked.
+        CHECK(fx.licenseFile.existsAsFile() == ! verdict.deleted);
+    }
+}
+
+TEST_CASE("a license signed with a key the app doesn't hold, stored while it runs, is swapped once")
+{
+    controller_fixture fx;
+    ActivationController controller(fx.config, fx.makeLicensing());
+    controller.start();
+    REQUIRE(pumpUntil([&] { return controller.screen() == Screen::Welcome; }));
+
+    const auto answer = swappedFor(fx);
+    fx.transport->responses.push_back(moonbase::http_response{200, {}, answer});
+    fx.seedRawToken(signedElsewhere(default_claims())); // Moonbase Hub, say, which saves RSA-signed licenses
+
+    CHECK(pumpUntil([&] { return controller.screen() == Screen::Details; }, 6000));
+    CHECK(controller.licensedFlag().load());
+    REQUIRE(controller.license().has_value());
+    CHECK(controller.license()->token == answer);
+    CHECK(fx.store->load_local_license()->token == answer);
+    // Another tick or two: the answer it stored is not a change to swap.
+    pumpFor(2500);
+    REQUIRE(fx.transport->requests.size() == 1);
+    CHECK(askedToValidate(fx.transport->requests.front()));
+}
+
+TEST_CASE("a copy of the license held here, signed with a key the app doesn't hold, is left in the file")
+{
+    // Another build with other keys shares the file and stored its own copy.
+    controller_fixture fx;
+    const auto held = fx.token(default_claims());
+    fx.seedStored(held);
+    ActivationController controller(fx.config, fx.makeLicensing());
+    controller.start();
+    REQUIRE(pumpUntil([&] { return controller.screen() == Screen::Details; }));
+
+    const auto otherBuilds = signedElsewhere(default_claims());
+    fx.seedRawToken(otherBuilds);
+
+    pumpFor(2500);
+    CHECK(fx.transport->requests.empty());
+    CHECK(controller.screen() == Screen::Details);
+    REQUIRE(controller.license().has_value());
+    CHECK(controller.license()->token == held);
+    CHECK(fx.store->load_local_license()->token == otherBuilds);
+}
+
+TEST_CASE("a revoked license signed with a key the app doesn't hold is removed only as that very copy")
+{
+    // Another process stores an older copy while Moonbase is asked.
+    controller_fixture fx;
+    juce::StringArray diags;
+    fx.config.onDiagnostic = [&](const juce::String& m) { diags.add(m); };
+    fx.seedRawToken(signedElsewhere(default_claims()), std::chrono::system_clock::now());
+    auto gated = std::make_shared<gated_transport>();
+    {
+        std::lock_guard<std::mutex> lock(gated->mutex);
+        gated->responses.push_back(licenseRevoked);
+    }
+    auto licensing = std::make_shared<moonbase::licensing>(
+        fx.config.toLicensingOptions(), fx.store, fx.fingerprint, gated);
+    ActivationController controller(fx.config, licensing, "dev", [gated] { gated->release(); });
+    controller.start();
+    REQUIRE(pumpUntil([&] { return gated->entered.load(); }));
+
+    auto other = default_claims();
+    other["validated"] = now_seconds() - 120;
+    const auto otherToken = fx.token(other);
+    // Straight to the file: the request holds the store's lock.
+    const auto otherCopy = fx.makeLicensing()->validate_token_local_allow_expired(otherToken);
+    REQUIRE(fx.licenseFile.replaceWithText(nlohmann::json(otherCopy).dump(2)));
+    gated->release();
+
+    REQUIRE(pumpUntil([&] { return diags.joinIntoString(" ").contains("so it stays"); }));
+    auto stored = fx.store->load_local_license();
+    REQUIRE(stored.has_value());
+    CHECK(stored->token == otherToken);
 }
 
 TEST_CASE("a revoked activation is not deleted over this computer's activation since")

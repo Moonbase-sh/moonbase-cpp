@@ -80,7 +80,8 @@ enum class LockReason
     Deactivated, // deactivated or forgotten on this computer, here or in another instance
     Expired,     // the license reached its end date (a trial also gets the Expired screen)
     Invalid,     // Moonbase no longer accepts it: revoked, or bound to another device
-    Unverified,  // it couldn't be checked online within onlineGracePeriod
+    Unverified,  // it couldn't be checked online within onlineGracePeriod, or swapped for one the
+                 // app's keys can check; it stays stored
     NotCovered,  // it doesn't cover this version of the app; it stays stored (see ActivationController::notCovered())
 };
 
