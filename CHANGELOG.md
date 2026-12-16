@@ -1,3 +1,10 @@
+# [4.20.0](https://github.com/Moonbase-sh/moonbase-cpp/compare/v4.19.0...v4.20.0) (2026-12-16)
+
+
+### Features
+
+* swap a license the app can't verify for one it can, through /validate ([#62](https://github.com/Moonbase-sh/moonbase-cpp/issues/62)) ([b5adf2f](https://github.com/Moonbase-sh/moonbase-cpp/commit/b5adf2f3315eec7fc4b7b4432d675d00cf7ab7be))
+
 # [4.19.0](https://github.com/Moonbase-sh/moonbase-cpp/compare/v4.18.0...v4.19.0) (2026-12-16)
 
 
