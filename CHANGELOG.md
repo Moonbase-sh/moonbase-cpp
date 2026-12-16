@@ -1,3 +1,10 @@
+# [4.19.0](https://github.com/Moonbase-sh/moonbase-cpp/compare/v4.18.0...v4.19.0) (2026-12-16)
+
+
+### Features
+
+* record customer activities for segments in Moonbase ([#61](https://github.com/Moonbase-sh/moonbase-cpp/issues/61)) ([bac8f84](https://github.com/Moonbase-sh/moonbase-cpp/commit/bac8f8424058a0595991f052e85191040cebf11a))
+
 # [4.18.0](https://github.com/Moonbase-sh/moonbase-cpp/compare/v4.17.0...v4.18.0) (2026-12-09)
 
 
